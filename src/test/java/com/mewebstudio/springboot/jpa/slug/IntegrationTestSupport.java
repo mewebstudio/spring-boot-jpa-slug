@@ -36,6 +36,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import javax.sql.DataSource;
 import java.text.Normalizer;
+import java.sql.DriverManager;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -58,7 +60,12 @@ public final class IntegrationTestSupport {
     }
 
     /**
-     * One PostgreSQL server for the whole test JVM; Testcontainers removes it when the JVM exits.
+     * One PostgreSQL server for the whole test JVM. This is the only place where a test gets a database from.
+     *
+     * <p>Failsafe gives every integration test class a JVM of its own, so a class never meets the server or a cached
+     * application context of another one, and their order does not matter. The server starts when the first application
+     * of the JVM asks for the {@link #PROPERTIES}, that is, before its context. No test stops it: Testcontainers removes
+     * it when the JVM exits.</p>
      */
     public static final class Postgres {
         /**
@@ -73,13 +80,27 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Starts the server. The version is one that is supported for years.
+         * Starts the server and connects to it once, in the way the applications do. The version is one that is
+         * supported for years.
+         *
+         * <p>Testcontainers reads in the log of the server that it is ready. That does not show whether Docker forwards
+         * the port. If it does not, the applications fail with an error about the dialect of Hibernate, which hides the
+         * cause.</p>
          *
          * @return The properties that connect to it.
+         * @throws IllegalStateException if the server cannot be reached from here.
          */
         private static Map<String, String> start() {
             PostgreSQLContainer container = new PostgreSQLContainer("postgres:17-alpine");
             container.start();
+            try {
+                DriverManager.getConnection(
+                    container.getJdbcUrl(), container.getUsername(), container.getPassword()).close();
+            } catch (SQLException e) {
+                throw new IllegalStateException("PostgreSQL is ready in container " + container.getContainerId()
+                    + ", but cannot be reached at " + container.getJdbcUrl()
+                    + ". Check the port forwarding of Docker, and run the tests again", e);
+            }
             return Map.of(
                 "spring.datasource.url", container.getJdbcUrl(),
                 "spring.datasource.username", container.getUsername(),
