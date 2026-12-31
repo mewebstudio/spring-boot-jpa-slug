@@ -8,6 +8,40 @@ A simple and customizable slug generation solution for Spring Boot applications,
 
 ---
 
+## 📑 Table of Contents
+
+- [✅ Features](#-features)
+- [📥 Installation](#-installation)
+- [🚀 Usage](#-usage)
+  - [1. Add the `@EnableSlug` annotation to your Spring Boot application class:](#1-add-the-enableslug-annotation-to-your-spring-boot-application-class)
+  - [2. Implement a Custom Slug Generator (Optional)](#2-implement-a-custom-slug-generator-optional)
+  - [3. Add a Slug to Your Entity](#3-add-a-slug-to-your-entity)
+  - [4. Using Composite Unique Constraints (Optional)](#4-using-composite-unique-constraints-optional)
+  - [5. Handling Slug Generation](#5-handling-slug-generation)
+  - [6. Cascade Updates (Optional)](#6-cascade-updates-optional)
+- [📘 API Overview](#-api-overview)
+  - [`ISluggable`](#isluggable)
+  - [`@SlugSource`](#slugsource)
+  - [`@Slug`](#slug)
+  - [`EnableSlug`](#enableslug)
+  - [`ISlugGenerator`](#isluggenerator)
+  - [`SlugUtil`](#slugutil)
+  - [`SlugRegistry`](#slugregistry)
+  - [`ISluggableProvider`](#isluggableprovider)
+  - [`SlugListener`](#sluglistener)
+  - [`SlugAutoConfiguration`](#slugautoconfiguration)
+  - [`SlugMappingIntegrator`](#slugmappingintegrator)
+  - [`SlugCascadeListener`](#slugcascadelistener)
+  - [`SlugOperationException`](#slugoperationexception)
+- [🛠 Requirements](#-requirements)
+  - [Limitations](#limitations)
+- [📝 Changes in 0.1.9](#-changes-in-019)
+- [⏳ Deprecated in 0.1.9, removed in 1.0.0](#-deprecated-in-019-removed-in-100)
+- [🔁 Other Implementations](#-other-implementations)
+- [🤝 Contributing](#-contributing)
+- [📄 License](#-license)
+- [💡 Example Implementations](#-example-implementations)
+
 ## ✅ Features
 
 - **Customizable Slug Generation**: Provides an interface for defining custom slug generation logic using `ISlugGenerator`.
