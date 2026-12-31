@@ -6,43 +6,27 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Marks an entity field or class as the source for slug generation.
+ * The former name of {@link SlugSource}, with the same attributes and the same meaning. An entity can use only one of
+ * them.
  *
- * <p><strong>Field-level (backward compatible):</strong></p>
- * <pre>{@code
- * @SlugField
- * private String title;
- * }</pre>
- * The annotated field's value is used as the slug source.
- *
- * <p><strong>Class-level (multi-field):</strong></p>
- * <pre>{@code
- * @SlugField(fields = {"title", "description"})
- * public class Article implements ISlugSupport<Long> { ... }
- * }</pre>
- * The listed field values are joined with {@link #separator()} before slug generation.
- *
- * <p><strong>Dot-notation (related entity field):</strong></p>
- * <pre>{@code
- * @SlugField(fields = {"category.name", "title"})
- * public class Article implements ISlugSupport<Long> { ... }
- * }</pre>
- * Traverses the object graph via getter/field reflection. Null intermediate values skip that path.
- *
- * <p>When both a class-level and a field-level {@code @SlugField} are present, class-level takes priority.</p>
+ * @deprecated Deprecated since 0.1.9, replaced by {@code @SlugSource}; will be removed in 1.0.0
  */
+@Deprecated(since = "0.1.9", forRemoval = true)
 @Target({ElementType.FIELD, ElementType.TYPE})
 @Retention(RetentionPolicy.RUNTIME)
 public @interface SlugField {
     /**
-     * Field paths to use as slug source. Empty means field-level (backward-compatible) mode.
-     * Supports dot-notation for related entity fields (e.g. {@code "category.name"}).
+     * The names of the properties, or dot-notation paths into related entities, that a class lists. Without effect on a
+     * property.
+     *
+     * @return The names and paths.
      */
     String[] fields() default {};
 
     /**
-     * Separator used to join multiple field values before slug generation.
-     * Default is a space, which becomes a hyphen after slug generation.
+     * What a class puts between the values of its {@link #fields()} before the slug is generated.
+     *
+     * @return The separator. The default space becomes a hyphen in the slug.
      */
     String separator() default " ";
 }

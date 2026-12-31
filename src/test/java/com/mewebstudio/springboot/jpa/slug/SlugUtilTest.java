@@ -4,12 +4,26 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
+import java.lang.reflect.Field;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+/**
+ * Proves that {@link SlugUtil} uses the generator that was set, and complains without one.
+ */
 @DisplayName("SlugUtil Test Suite")
 class SlugUtilTest {
+    /**
+     * Stands in for the generator of the application.
+     */
     private final ISlugGenerator slugGenerator = new DefaultSlugGenerator();
 
+    /**
+     * Sets the generator again: it belongs to the whole JVM, and one test takes it away.
+     */
     @BeforeEach
     void setUp() {
         // Set the generator before each test
@@ -20,7 +34,28 @@ class SlugUtilTest {
     @DisplayName("Test setting a null generator")
     void testSetGenerator_withNullGenerator() {
         // Test that setting a null generator throws an exception
-        assertThrows(SlugOperationException.class, () -> SlugUtil.setGenerator(null));
+        SlugOperationException exception =
+            assertThrows(SlugOperationException.class, () -> SlugUtil.setGenerator(null));
+
+        assertEquals("SlugGenerator cannot be null", exception.getMessage());
+    }
+
+    @Test
+    @DisplayName("Test getting the generator when none is set")
+    void testGetGenerator_whenGeneratorIsNotSet() throws ReflectiveOperationException {
+        Field field = SlugUtil.class.getDeclaredField("generator");
+        field.setAccessible(true);
+        field.set(null, null);
+
+        SlugOperationException exception = assertThrows(SlugOperationException.class, SlugUtil::getGenerator);
+
+        assertEquals("SlugGenerator not set", exception.getMessage());
+    }
+
+    @Test
+    @DisplayName("Test generating slug with mixed case input")
+    void testGenerate_withMixedCaseInput() {
+        assertEquals("hello-world", SlugUtil.generate("HeLLo WoRLd"));
     }
 
     @Test

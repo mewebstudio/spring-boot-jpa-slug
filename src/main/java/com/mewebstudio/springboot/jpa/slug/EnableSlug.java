@@ -14,8 +14,11 @@ import java.lang.annotation.Target;
  * <p>This annotation imports {@link SlugAutoConfiguration} into the Spring application context
  * and optionally allows specifying a custom {@link ISlugGenerator} implementation.</p>
  *
- * <p>By default, {@link ISlugGenerator} is used as a placeholder. To provide custom slug generation
- * logic, supply your own implementation of the {@code ISlugGenerator} interface.</p>
+ * <p>An entity gets a slug if it implements {@link ISluggable}, marks a property with {@link Slug} and registers
+ * {@link SlugListener}.</p>
+ *
+ * <p>By default, {@link DefaultSlugGenerator} is used. To provide custom slug generation logic, supply your own
+ * implementation of the {@code ISlugGenerator} interface.</p>
  *
  * <p><strong>Example usage:</strong></p>
  * <pre>{@code
@@ -37,10 +40,17 @@ import java.lang.annotation.Target;
 @Import(SlugAutoConfiguration.class)
 public @interface EnableSlug {
     /**
-     * Specifies the custom slug generator class to use.
-     * If not provided, no custom slug generation logic is applied.
+     * Specifies the slug generator class to use.
      *
      * @return the class implementing {@link ISlugGenerator}
      */
     Class<? extends ISlugGenerator> generator() default DefaultSlugGenerator.class;
+
+    /**
+     * Refreshes the slugs of dependent entities when a related entity changes, see {@link SlugCascadeListener}.
+     * Off by default.
+     *
+     * @return true to enable cascade updates
+     */
+    boolean cascade() default false;
 }

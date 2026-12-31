@@ -11,6 +11,10 @@ jobs:
     steps:
     - uses: actions/checkout@v3
 
+    # The release itself is built and tested on Spring Boot 4 by the last step.
+    - name: Test on Spring Boot 3
+      run: mvn clean verify -Pspring-boot-3 -Dgpg.skip
+
     - name: Import GPG key
       run: |
         echo "$GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --yes --import

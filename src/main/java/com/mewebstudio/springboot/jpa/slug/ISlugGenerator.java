@@ -15,10 +15,14 @@ package com.mewebstudio.springboot.jpa.slug;
  * public class CustomSlugGenerator implements ISlugGenerator {
  *     @Override
  *     public String generate(String input) {
- *         return input.toLowerCase().replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
+ *         return input == null ? null
+ *                 : input.toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]+", "-").replaceAll("^-|-$", "");
  *     }
  * }
  * }</pre>
+ *
+ * <p>Implementations need a no-argument constructor. They have to return the same result for the same input, because
+ * the library also uses them to recognize the slugs it generated.</p>
  *
  * @see EnableSlug
  */
