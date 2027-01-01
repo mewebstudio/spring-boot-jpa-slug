@@ -4,6 +4,7 @@ import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.CascadeTestApp
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Memo;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Tariff;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import com.mewebstudio.springboot.jpa.slug.SlugAnnotationIT.Bulletin;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -17,6 +18,9 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
+
+import java.util.Arrays;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -32,6 +36,8 @@ import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.IntStream;
 
+import org.springframework.test.context.TestConstructor;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -41,6 +47,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 // The former contract for entities and providers has to keep working until it is removed in 1.0.0.
 @SuppressWarnings("removal")
 @SpringBootTest(classes = CascadeTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class LegacySlugSupportIT extends SlugIntegrationTest {
     /**
      * Keeps what the tests work with.
@@ -328,7 +335,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     @Table(name = "legacy_journals",
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "url_slug"}))
     @EntityListeners(SlugListener.class)
-    public static class LegacyJournal implements ISlugSupport<String> {
+    public static class LegacyJournal implements ISlugSupport<String>, Valued {
         /**
          * Assigned by the application.
          */
@@ -409,6 +416,16 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(locale, title);
+        }
     }
 
     /**
@@ -418,7 +435,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     @Table(name = "legacy_issues")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"journal.title", "title"})
-    public static class LegacyIssue implements ISlugSupport<Long> {
+    public static class LegacyIssue implements ISlugSupport<Long>, Valued {
         /**
          * Assigned by the database.
          */
@@ -489,6 +506,16 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(journal, title);
+        }
     }
 
     /**
@@ -497,7 +524,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     @Entity
     @Table(name = "brochures")
     @EntityListeners(SlugListener.class)
-    public static class Brochure implements ISlugSupport<String> {
+    public static class Brochure implements ISlugSupport<String>, Valued {
         /**
          * Assigned by the application.
          */
@@ -581,6 +608,16 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
         @Override
         public void setSlug(String slug) {
             this.permalink = slug == null || !slug.startsWith("/") ? slug : slug.substring(1);
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(title);
         }
     }
 }

@@ -12,6 +12,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -43,7 +44,9 @@ class SlugListenerTest {
      * @return Its text, or null if it cannot be part of a slug.
      */
     private static String textOf(Object value) {
-        return SlugListener.resolveFieldByPath(new Source(value), "value");
+        Source source = new Source(value);
+        assertSame(value, source.getValue(), "what the path is expected to read");
+        return SlugListener.resolveFieldByPath(source, "value");
     }
 
     @Test

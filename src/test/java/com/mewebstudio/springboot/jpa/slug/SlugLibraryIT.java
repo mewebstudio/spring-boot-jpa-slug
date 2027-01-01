@@ -54,6 +54,8 @@ import java.util.function.Supplier;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 
+import org.springframework.test.context.TestConstructor;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -62,6 +64,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * documents. Proves how slugs are generated, kept and made unique without the cascade.
  */
 @SpringBootTest(classes = SlugTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class SlugLibraryIT extends SlugIntegrationTest {
     /**
      * Offers the check for existing slugs.
@@ -290,15 +293,12 @@ class SlugLibraryIT extends SlugIntegrationTest {
     void worksWithApplicationManagedEntityManager() {
         AssignedPost generated = persist(new AssignedPost("a-1", "Hello World"));
         AssignedPost untouched = persist(new AssignedPost("a-2", "Untouched", "my-slug"));
-        EntityManager own = entityManagerFactory.createEntityManager();
-        try {
+        try (EntityManager own = entityManagerFactory.createEntityManager()) {
             own.getTransaction().begin();
             own.find(AssignedPost.class, generated.getId()).setTitle("Goodbye World");
             own.find(AssignedPost.class, untouched.getId()).setSlug("my-second-slug");
             own.persist(new AssignedPost("a-3", "New", "my-third-slug"));
             own.getTransaction().commit();
-        } finally {
-            own.close();
         }
 
         assertThat(storedSlug(generated)).isEqualTo("goodbye-world");
@@ -882,6 +882,19 @@ class SlugLibraryIT extends SlugIntegrationTest {
         assertThat(slugsOf(oneTransaction,
             new Leaflet("l-1", "en", "Hello World"), new Leaflet("l-2", "tr", "Hello World")))
             .containsExactly("hello-world", "hello-world-2");
+    }
+
+    @Test
+    @DisplayName("follows the source of an entity that is mapped on its getters")
+    void followsTheSourceWithPropertyAccess() {
+        Leaflet leaflet = persist(new Leaflet("l-1", "en", "Hello World"));
+
+        update(Leaflet.class, "l-1", it -> {
+            it.setLocale("tr");
+            it.setTitle("Goodbye World");
+        });
+
+        assertThat(storedSlug(leaflet)).isEqualTo("goodbye-world");
     }
 
     @Test

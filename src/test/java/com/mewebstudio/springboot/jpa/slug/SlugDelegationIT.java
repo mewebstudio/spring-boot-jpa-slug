@@ -3,7 +3,9 @@ package com.mewebstudio.springboot.jpa.slug;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.CascadeTestApplication;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Category;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.EntityWithUuid;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Permalinked;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
@@ -13,6 +15,9 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
+
+import java.util.Arrays;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -24,6 +29,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.util.List;
 
+import org.springframework.test.context.TestConstructor;
+
 import static com.mewebstudio.springboot.jpa.standalone.SessionFactories.setupWarningsFor;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -33,6 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(classes = CascadeTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class SlugDelegationIT extends SlugIntegrationTest {
     /**
      * Keeps what the tests work with.
@@ -114,7 +122,7 @@ class SlugDelegationIT extends SlugIntegrationTest {
     @Table(name = "handovers")
     @EntityListeners(DelegatingListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class Handover extends EntityWithUuid implements ISluggable {
+    public static class Handover extends EntityWithUuid implements Permalinked, Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -164,8 +172,29 @@ class SlugDelegationIT extends SlugIntegrationTest {
          *
          * @return The slug.
          */
+        @Override
         public String getPermalink() {
             return permalink;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(category, title);
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
+        public void setPermalink(String permalink) {
+            this.permalink = permalink;
         }
     }
 }

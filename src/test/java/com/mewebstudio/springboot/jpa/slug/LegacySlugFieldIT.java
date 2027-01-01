@@ -2,6 +2,7 @@ package com.mewebstudio.springboot.jpa.slug;
 
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.CascadeTestApplication;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
@@ -10,10 +11,16 @@ import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.TestConstructor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -24,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 // The former annotation has to keep working until it is removed in 1.0.0.
 @SuppressWarnings("removal")
 @SpringBootTest(classes = CascadeTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class LegacySlugFieldIT extends SlugIntegrationTest {
     /**
      * The former annotation on a property.
@@ -31,7 +39,7 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
     @Entity
     @Table(name = "legacy_brands")
     @EntityListeners(SlugListener.class)
-    public static class LegacyBrand implements ISlugSupport<String> {
+    public static class LegacyBrand implements ISlugSupport<String>, Valued {
         /**
          * Assigned by the application.
          */
@@ -123,6 +131,16 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getName());
+        }
     }
 
     /**
@@ -132,7 +150,7 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
     @Table(name = "legacy_products")
     @EntityListeners(SlugListener.class)
     @SlugField(fields = {"brand.name", "model"}, separator = " by ")
-    public static class LegacyProduct implements ISlugSupport<String> {
+    public static class LegacyProduct implements ISlugSupport<String>, Valued {
         /**
          * Assigned by the application.
          */
@@ -154,7 +172,7 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
          * Without effect: the annotation of the class has priority.
          */
         @SlugField
-        private String note = "note";
+        private String note;
 
         /**
          * The slug.
@@ -179,6 +197,7 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
             this.id = id;
             this.brand = brand;
             this.model = model;
+            this.note = "note";
         }
 
         /**
@@ -210,15 +229,6 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the brand.
-         *
-         * @param brand The new value.
-         */
-        public void setBrand(LegacyBrand brand) {
-            this.brand = brand;
-        }
-
-        /**
          * Reads the model.
          *
          * @return The model.
@@ -228,30 +238,12 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the model.
-         *
-         * @param model The new value.
-         */
-        public void setModel(String model) {
-            this.model = model;
-        }
-
-        /**
          * Reads the note.
          *
          * @return The note.
          */
         public String getNote() {
             return note;
-        }
-
-        /**
-         * Changes the note.
-         *
-         * @param note The new value.
-         */
-        public void setNote(String note) {
-            this.note = note;
         }
 
         /**
@@ -272,6 +264,16 @@ class LegacySlugFieldIT extends SlugIntegrationTest {
         @Override
         public void setSlug(String slug) {
             this.slug = slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getBrand(), getModel(), getNote());
         }
     }
 

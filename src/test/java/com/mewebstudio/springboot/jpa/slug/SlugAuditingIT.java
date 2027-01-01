@@ -1,6 +1,8 @@
 package com.mewebstudio.springboot.jpa.slug;
 
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Permalinked;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
@@ -8,6 +10,9 @@ import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.Id;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Table;
+
+import java.util.Collections;
+
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,6 +31,8 @@ import javax.sql.DataSource;
 import java.time.Instant;
 import java.util.List;
 
+import org.springframework.test.context.TestConstructor;
+
 import static com.mewebstudio.springboot.jpa.standalone.SessionFactories.setupWarningsFor;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -34,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 @ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(classes = SlugAuditingIT.AuditingTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class SlugAuditingIT extends SlugIntegrationTest {
     /**
      * Keeps what the tests work with.
@@ -79,7 +87,7 @@ class SlugAuditingIT extends SlugIntegrationTest {
      */
     @MappedSuperclass
     @EntityListeners(AuditingEntityListener.class)
-    public abstract static class Audited implements ISluggable {
+    public abstract static class Audited implements Permalinked, Valued {
         /**
          * Assigned by the application.
          */
@@ -154,8 +162,29 @@ class SlugAuditingIT extends SlugIntegrationTest {
          *
          * @return The slug.
          */
+        @Override
         public String getPermalink() {
             return permalink;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(title);
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
+        public void setPermalink(String permalink) {
+            this.permalink = permalink;
         }
     }
 

@@ -666,7 +666,7 @@ public class SlugCascadeListener
             update.set(slug, builder.parameter(String.class, "newSlug"));
 
             List<Predicate> conditions = new ArrayList<>();
-            // The path does not know the type of a generic property: it says Object, which Hibernate 7 rejects
+            // For a generic property, the path only knows Object as the type, which Hibernate 7 rejects
             conditions.add(builder.equal(
                 id, builder.parameter(persister.getIdentifierType().getReturnedClass(), "id")));
             conditions.add(previousSlug == null

@@ -34,6 +34,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Stream;
 
 import static com.mewebstudio.springboot.jpa.standalone.SessionFactories.CALLBACKS_DISABLED;
@@ -304,6 +305,7 @@ public class SlugMisconfigurationTest {
          */
         @PreUpdate
         void handle(Object entity) {
+            Objects.requireNonNull(entity, "the entity of a callback");
         }
     }
 
@@ -337,6 +339,7 @@ public class SlugMisconfigurationTest {
          */
         @PostPersist
         void handle(Object entity) {
+            Objects.requireNonNull(entity, "the entity of a callback");
         }
     }
 
@@ -382,6 +385,7 @@ public class SlugMisconfigurationTest {
         @PrePersist
         @PreUpdate
         void touch() {
+            throw new UnsupportedOperationException("No test saves this entity");
         }
     }
 
@@ -534,42 +538,6 @@ public class SlugMisconfigurationTest {
          */
         protected TwoSlugs() {
         }
-
-        /**
-         * Reads the permalink.
-         *
-         * @return The permalink.
-         */
-        public String getPermalink() {
-            return permalink;
-        }
-
-        /**
-         * Changes the permalink.
-         *
-         * @param permalink The new value.
-         */
-        public void setPermalink(String permalink) {
-            this.permalink = permalink;
-        }
-
-        /**
-         * Reads the alias.
-         *
-         * @return The alias.
-         */
-        public String getAlias() {
-            return alias;
-        }
-
-        /**
-         * Changes the alias.
-         *
-         * @param alias The new value.
-         */
-        public void setAlias(String alias) {
-            this.alias = alias;
-        }
     }
 
     /**
@@ -587,24 +555,6 @@ public class SlugMisconfigurationTest {
          * For Hibernate.
          */
         protected WithPermalink() {
-        }
-
-        /**
-         * Reads the permalink.
-         *
-         * @return The permalink.
-         */
-        public String getPermalink() {
-            return permalink;
-        }
-
-        /**
-         * Changes the permalink.
-         *
-         * @param permalink The new value.
-         */
-        public void setPermalink(String permalink) {
-            this.permalink = permalink;
         }
     }
 
@@ -624,24 +574,6 @@ public class SlugMisconfigurationTest {
          */
         protected TwoSlugsInHierarchy() {
         }
-
-        /**
-         * Reads the alias.
-         *
-         * @return The alias.
-         */
-        public String getAlias() {
-            return alias;
-        }
-
-        /**
-         * Changes the alias.
-         *
-         * @param alias The new value.
-         */
-        public void setAlias(String alias) {
-            this.alias = alias;
-        }
     }
 
     /**
@@ -659,24 +591,6 @@ public class SlugMisconfigurationTest {
          * For Hibernate.
          */
         protected NumericSlug() {
-        }
-
-        /**
-         * Reads the number.
-         *
-         * @return The number.
-         */
-        public Long getNumber() {
-            return number;
-        }
-
-        /**
-         * Changes the number.
-         *
-         * @param number The new value.
-         */
-        public void setNumber(Long number) {
-            this.number = number;
         }
     }
 
@@ -696,24 +610,6 @@ public class SlugMisconfigurationTest {
          * For Hibernate.
          */
         protected TransientSlug() {
-        }
-
-        /**
-         * Reads the permalink.
-         *
-         * @return The permalink.
-         */
-        public String getPermalink() {
-            return permalink;
-        }
-
-        /**
-         * Changes the permalink.
-         *
-         * @param permalink The new value.
-         */
-        public void setPermalink(String permalink) {
-            this.permalink = permalink;
         }
     }
 
@@ -770,24 +666,6 @@ public class SlugMisconfigurationTest {
          */
         protected Address() {
         }
-
-        /**
-         * Reads the permalink.
-         *
-         * @return The permalink.
-         */
-        public String getPermalink() {
-            return permalink;
-        }
-
-        /**
-         * Changes the permalink.
-         *
-         * @param permalink The new value.
-         */
-        public void setPermalink(String permalink) {
-            this.permalink = permalink;
-        }
     }
 
     /**
@@ -806,24 +684,6 @@ public class SlugMisconfigurationTest {
          */
         protected SlugInEmbeddedObject() {
         }
-
-        /**
-         * Reads the address.
-         *
-         * @return The address.
-         */
-        public Address getAddress() {
-            return address;
-        }
-
-        /**
-         * Changes the address.
-         *
-         * @param address The new value.
-         */
-        public void setAddress(Address address) {
-            this.address = address;
-        }
     }
 
     /**
@@ -841,24 +701,6 @@ public class SlugMisconfigurationTest {
          * For Hibernate.
          */
         protected Correct() {
-        }
-
-        /**
-         * Reads the title.
-         *
-         * @return The title.
-         */
-        public String getTitle() {
-            return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
     }
 

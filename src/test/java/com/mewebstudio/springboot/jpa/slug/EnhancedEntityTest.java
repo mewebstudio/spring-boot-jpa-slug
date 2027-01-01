@@ -132,22 +132,4 @@ class Tracked implements ISluggable {
     public String getId() {
         return id;
     }
-
-    /**
-     * Reads the permalink.
-     *
-     * @return The permalink.
-     */
-    public String getPermalink() {
-        return permalink;
-    }
-
-    /**
-     * Changes the permalink.
-     *
-     * @param permalink The new value.
-     */
-    public void setPermalink(String permalink) {
-        this.permalink = permalink;
-    }
 }

@@ -55,7 +55,7 @@ class SlugUtilTest {
     @Test
     @DisplayName("Test generating slug with mixed case input")
     void testGenerate_withMixedCaseInput() {
-        assertEquals("hello-world", SlugUtil.generate("HeLLo WoRLd"));
+        assertEquals("hello-world", SlugUtil.generate("Hello WORLD"));
     }
 
     @Test

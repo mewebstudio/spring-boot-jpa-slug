@@ -16,6 +16,7 @@ import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Section;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Slugged;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Story;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.VersionedArticle;
 import com.mewebstudio.springboot.jpa.slug.SlugAnnotationIT.TenantKey;
 import jakarta.persistence.Column;
@@ -31,6 +32,10 @@ import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import jakarta.persistence.EntityManagerFactory;
+
+import java.util.ArrayList;
+import java.util.Collections;
+
 import org.hibernate.Session;
 import org.hibernate.SessionFactory;
 import org.hibernate.stat.Statistics;
@@ -52,14 +57,15 @@ import java.util.Objects;
 import java.util.concurrent.BrokenBarrierException;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
+
+import org.springframework.test.context.TestConstructor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -73,6 +79,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
     classes = CascadeTestApplication.class,
     properties = {"spring.datasource.hikari.maximum-pool-size=2", "spring.datasource.hikari.connection-timeout=5000"}
 )
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class SlugCascadeIT extends SlugIntegrationTest {
     /**
      * Changes the slug of an article by hand.
@@ -138,7 +145,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
      */
     private static InetAddress address(int host) {
         try {
-            return InetAddress.getByAddress(new byte[] {10, 0, 0, (byte) host});
+            return InetAddress.getByAddress(new byte[]{10, 0, 0, (byte) host});
         } catch (UnknownHostException e) {
             throw new IllegalStateException(e);
         }
@@ -210,16 +217,17 @@ class SlugCascadeIT extends SlugIntegrationTest {
      */
     private List<Throwable> concurrently(List<Runnable> blocks) {
         CyclicBarrier start = new CyclicBarrier(blocks.size());
-        ExecutorService executor = Executors.newFixedThreadPool(blocks.size());
+        List<FutureTask<Object>> running = blocks.stream().map(block -> new FutureTask<>(() -> {
+            start.await(10, TimeUnit.SECONDS);
+            block.run();
+            return null;
+        })).toList();
+        List<Thread> threads = running.stream().map(Thread::new).toList();
+        threads.forEach(Thread::start);
         try {
-            List<Future<Object>> running = blocks.stream().map(block -> executor.submit(() -> {
-                start.await(10, TimeUnit.SECONDS);
-                block.run();
-                return null;
-            })).toList();
             return running.stream().map(SlugCascadeIT::failureOf).toList();
         } finally {
-            executor.shutdownNow();
+            threads.forEach(Thread::interrupt);
         }
     }
 
@@ -540,7 +548,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
         Category category = persist(new Category("Tech"));
         List<String> titles = List.of("News", "Sport");
         List<LinkedArticle> dependents = IntStream.range(0, titles.size()).boxed()
-            .flatMap(index -> Stream.of(
+            .flatMap(index -> Stream.<LinkedArticle>of(
                 new LoanedArticle(new ShelfMark(index), category, titles.get(index)),
                 new ShelvedArticle(index, category, titles.get(index)),
                 new TenantArticle("tenant-" + index, category, titles.get(index)),
@@ -735,7 +743,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
     @DisplayName("locks rows in the order of the parts of a composite identifier, whatever its text is")
     void locksRowsInTheOrderOfTheIdentifierParts() {
         List<SignatureKey> keys = IntStream.range(0, 12)
-            .mapToObj(i -> new SignatureKey(i / 6, new byte[] {(byte) (i / 3 % 2)}, address(i % 3)))
+            .mapToObj(i -> new SignatureKey(i / 6, new byte[]{(byte) (i / 3 % 2)}, address(i % 3)))
             .toList();
         Category category = persist(new Category("Tech"));
         for (int i = keys.size() - 1; i >= 0; i--) {
@@ -958,7 +966,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
     @Table(name = "loaned_articles")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class LoanedArticle extends LinkedArticle {
+    public static class LoanedArticle extends LinkedArticle implements Valued {
         /**
          * The identifier, assigned by the application.
          */
@@ -986,13 +994,23 @@ class SlugCascadeIT extends SlugIntegrationTest {
          * Creates a new entity.
          *
          * @param shelfMark The identifier.
-         * @param category The related entity that the slug is built from.
-         * @param title The second part of the slug.
+         * @param category  The related entity that the slug is built from.
+         * @param title     The second part of the slug.
          */
         LoanedArticle(ShelfMark shelfMark, Category category, String title) {
             this.shelfMark = shelfMark;
             this.category = category;
             this.title = title;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(shelfMark, category, title);
         }
     }
 
@@ -1004,7 +1022,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
     @IdClass(ShelfMark.class)
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class ShelvedArticle extends LinkedArticle {
+    public static class ShelvedArticle extends LinkedArticle implements Valued {
         /**
          * The first part of the identifier.
          */
@@ -1037,15 +1055,25 @@ class SlugCascadeIT extends SlugIntegrationTest {
         /**
          * Creates a new entity.
          *
-         * @param number The second part of the identifier.
+         * @param number   The second part of the identifier.
          * @param category The related entity that the slug is built from.
-         * @param title The second part of the slug.
+         * @param title    The second part of the slug.
          */
         ShelvedArticle(int number, Category category, String title) {
             this.room = "A";
             this.number = number;
             this.category = category;
             this.title = title;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(room, number, category, title);
         }
     }
 
@@ -1058,7 +1086,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
     @IdClass(TenantKey.class)
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class TenantArticle extends LinkedArticle {
+    public static class TenantArticle extends LinkedArticle implements Valued {
         /**
          * The first part of the identifier.
          */
@@ -1100,6 +1128,16 @@ class SlugCascadeIT extends SlugIntegrationTest {
             this.id = 1;
             this.category = category;
             this.title = title;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(tenant, id, category, title);
         }
     }
 
@@ -1182,7 +1220,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
     @Table(name = "signed_articles")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class SignedArticle extends LinkedArticle {
+    public static class SignedArticle extends LinkedArticle implements Valued {
         /**
          * The identifier, assigned by the application.
          */
@@ -1217,6 +1255,16 @@ class SlugCascadeIT extends SlugIntegrationTest {
             this.category = category;
             this.title = "News";
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(key, category, title);
+        }
     }
 
     /**
@@ -1226,7 +1274,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
      * @param <V> The type of the version.
      */
     @MappedSuperclass
-    public abstract static class Keyed<K, V> extends LinkedArticle {
+    public abstract static class Keyed<K, V> extends LinkedArticle implements Valued {
         /**
          * The identifier, assigned by the application.
          */
@@ -1253,6 +1301,16 @@ class SlugCascadeIT extends SlugIntegrationTest {
          */
         protected Keyed(K key) {
             this.key = key;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(key);
         }
     }
 
@@ -1284,14 +1342,26 @@ class SlugCascadeIT extends SlugIntegrationTest {
         /**
          * Creates a new entity.
          *
-         * @param key The identifier.
+         * @param key      The identifier.
          * @param category The related entity that the slug is built from.
-         * @param title The second part of the slug.
+         * @param title    The second part of the slug.
          */
         KeyedArticle(String key, Category category, String title) {
             super(key);
             this.category = category;
             this.title = title;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            List<Object> values = new ArrayList<>(super.values());
+            values.addAll(Arrays.asList(category, title));
+            return values;
         }
     }
 }

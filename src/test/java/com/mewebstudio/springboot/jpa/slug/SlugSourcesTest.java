@@ -73,24 +73,32 @@ class SlugSourcesTest {
     @Test
     @DisplayName("uses an annotated property")
     void usesAnAnnotatedProperty() {
-        assertThat(SlugListener.findSlugFieldValue(new Plain())).isEqualTo("Title");
+        Plain source = new Plain();
+
+        assertThat(SlugListener.findSlugFieldValue(source)).isEqualTo(source.title);
     }
 
     @Test
     @DisplayName("uses an annotated property of a superclass")
     void usesAnAnnotatedPropertyOfASuperclass() {
-        assertThat(SlugListener.findSlugFieldValue(new Inheriting())).isEqualTo("Name");
+        Inheriting source = new Inheriting();
+
+        assertThat(SlugListener.findSlugFieldValue(source)).isEqualTo(source.getName());
     }
 
     @Test
     @DisplayName("prefers the names on the class")
     void prefersTheNamesOnTheClass() {
-        assertThat(SlugListener.findSlugFieldValue(new OnClass())).isEqualTo("Title by Name");
+        OnClass source = new OnClass();
+
+        assertThat(SlugListener.findSlugFieldValue(source)).isEqualTo(source.title + " by " + ((Base) source).name);
     }
 
     @Test
     @DisplayName("falls back to the annotated property if the class names none")
     void fallsBackToTheAnnotatedPropertyIfTheClassNamesNone() {
-        assertThat(SlugListener.findSlugFieldValue(new NoNames())).isEqualTo("Title");
+        NoNames source = new NoNames();
+
+        assertThat(SlugListener.findSlugFieldValue(source)).isEqualTo(source.title);
     }
 }

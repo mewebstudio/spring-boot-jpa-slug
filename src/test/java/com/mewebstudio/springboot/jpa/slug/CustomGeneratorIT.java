@@ -14,6 +14,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.springframework.test.context.TestConstructor;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -21,6 +23,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Runs in a Spring Boot context against PostgreSQL.
  */
 @SpringBootTest(classes = CustomGeneratorTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class CustomGeneratorIT extends SlugIntegrationTest {
     /**
      * Keeps what the tests work with.

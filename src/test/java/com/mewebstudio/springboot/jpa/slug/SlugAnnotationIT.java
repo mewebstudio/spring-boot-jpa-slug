@@ -1,7 +1,10 @@
 package com.mewebstudio.springboot.jpa.slug;
 
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.CascadeTestApplication;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Memo;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Permalinked;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Valued;
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.EmbeddedId;
@@ -19,10 +22,15 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+
+import java.util.Arrays;
+import java.util.Collections;
+
 import org.hibernate.annotations.Formula;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -34,12 +42,15 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
 
+import org.springframework.test.context.TestConstructor;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Proves what works for the property marked with {@link Slug}, whatever its name is. Runs in a Spring Boot context against PostgreSQL, with the cascade enabled.
  */
 @SpringBootTest(classes = CascadeTestApplication.class)
+@TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
 class SlugAnnotationIT extends SlugIntegrationTest {
     /**
      * Offers the check for existing slugs.
@@ -125,6 +136,30 @@ class SlugAnnotationIT extends SlugIntegrationTest {
             .containsExactly("hello-world", "hello-world-2", "hello-world-3");
     }
 
+    /**
+     * One entity of every kind whose slug property is called "permalink".
+     *
+     * @return The entities.
+     */
+    private static Stream<Permalinked> permalinked() {
+        return Stream.of(new Bulletin("b-1", "en", "Hello World"), new Notice("n-1", "Hello World"),
+            new Concert("e-1", "Hello World"), new Loan(new ShelfMark("A", 1), "Hello World"),
+            new Seat("A", 1, "Hello World"), new Invitation("a", 1, "Hello World"),
+            new Coupon("SPRING", "Hello World"), new Memo("Hello World"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("permalinked")
+    @DisplayName("keeps a slug that the application assigns to a property with another name")
+    void keepsAnAssignedSlugInAPropertyWithAnotherName(Permalinked entity) {
+        entity.setPermalink("assigned-by-hand");
+
+        persist(entity);
+
+        Object id = entityManagerFactory.getPersistenceUnitUtil().getIdentifier(entity);
+        assertThat(stored(entity.getClass(), id).getPermalink()).isEqualTo("assigned-by-hand");
+    }
+
     @Test
     @DisplayName("follows the source and keeps manual slugs")
     void followsTheSourceAndKeepsManualSlugs() {
@@ -158,7 +193,10 @@ class SlugAnnotationIT extends SlugIntegrationTest {
 
         update(Bulletin.class, "b-3", it -> it.setTitle("Hello, World!"));
         assertThat(permalinkOf(bulletins.get(2))).isEqualTo("hello-world-2");
-        update(Bulletin.class, "b-3", it -> it.setTitle("Goodbye World"));
+        update(Bulletin.class, "b-3", it -> {
+            it.setLocale("de");
+            it.setTitle("Goodbye World");
+        });
         assertThat(permalinkOf(bulletins.get(2))).isEqualTo("goodbye-world");
     }
 
@@ -340,7 +378,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Entity(name = "Bookmark")
     @Table(name = "bookmarks")
     @EntityListeners(SlugListener.class)
-    public static class Bookmark implements ISluggable {
+    public static class Bookmark implements ISluggable, Valued {
         /**
          * Issued by a sequence. It is 0 until then, not null.
          */
@@ -454,6 +492,16 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         public void setNote(String note) {
             this.note = note;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getTitle(), getNote());
+        }
     }
 
     /**
@@ -463,7 +511,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Table(name = "bulletins",
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "url_slug"}))
     @EntityListeners(SlugListener.class)
-    public static class Bulletin implements ISluggable {
+    public static class Bulletin implements Permalinked, Valued {
         /**
          * Assigned by the application.
          */
@@ -567,6 +615,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          */
         @Slug
         @Column(name = "url_slug", nullable = false)
+        @Override
         public String getPermalink() {
             return permalink;
         }
@@ -576,8 +625,19 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          *
          * @param permalink The new value.
          */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getTitle());
         }
     }
 
@@ -586,7 +646,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
      */
     @MappedSuperclass
     @EntityListeners(SlugListener.class)
-    public abstract static class Linkable implements ISluggable {
+    public abstract static class Linkable implements Permalinked, Valued {
         /**
          * Assigned by the application.
          */
@@ -651,28 +711,31 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the permalink.
          *
          * @return The permalink.
          */
+        @Override
         public String getPermalink() {
             return permalink;
         }
 
         /**
-         * Changes the permalink.
+         * Lists what the application has given this entity.
          *
-         * @param permalink The new value.
+         * @return The values.
          */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
@@ -731,7 +794,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Table(name = "events")
     @Inheritance(strategy = InheritanceType.SINGLE_TABLE)
     @EntityListeners(SlugListener.class)
-    public abstract static class Event implements ISluggable {
+    public abstract static class Event implements Permalinked, Valued {
         /**
          * Assigned by the application.
          */
@@ -796,28 +859,31 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the permalink.
          *
          * @return The permalink.
          */
+        @Override
         public String getPermalink() {
             return permalink;
         }
 
         /**
-         * Changes the permalink.
+         * Lists what the application has given this entity.
          *
-         * @param permalink The new value.
+         * @return The values.
          */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
@@ -873,7 +939,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Entity(name = "Volume")
     @Table(name = "volumes")
     @EntityListeners(SlugListener.class)
-    public static class Volume implements ISluggable {
+    public static class Volume implements ISluggable, Valued {
         /**
          * Assigned by the application.
          */
@@ -947,21 +1013,13 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Reads the handle.
+         * Lists what the application has given this entity.
          *
-         * @return The handle.
+         * @return The values.
          */
-        public String getHandle() {
-            return handle;
-        }
-
-        /**
-         * Changes the handle.
-         *
-         * @param handle The new value.
-         */
-        public void setHandle(String handle) {
-            this.handle = handle;
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getName());
         }
     }
 
@@ -973,7 +1031,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "anchor"}))
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"volume.handle", "title"})
-    public static class Chapter implements ISluggable {
+    public static class Chapter implements ISluggable, Valued {
         /**
          * Assigned by the application.
          */
@@ -1052,15 +1110,6 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the volume.
          *
          * @return The volume.
@@ -1070,30 +1119,12 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the volume.
-         *
-         * @param volume The new value.
-         */
-        public void setVolume(Volume volume) {
-            this.volume = volume;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -1112,6 +1143,16 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          */
         public void setAnchor(String anchor) {
             this.anchor = anchor;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getVolume(), getTitle());
         }
     }
 
@@ -1157,30 +1198,12 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         }
 
         /**
-         * Changes the room.
-         *
-         * @param room The new value.
-         */
-        public void setRoom(String room) {
-            this.room = room;
-        }
-
-        /**
          * Reads the number.
          *
          * @return The number.
          */
         public int getNumber() {
             return number;
-        }
-
-        /**
-         * Changes the number.
-         *
-         * @param number The new value.
-         */
-        public void setNumber(int number) {
-            this.number = number;
         }
 
         /**
@@ -1221,7 +1244,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Entity(name = "Loan")
     @Table(name = "volumes_on_loan")
     @EntityListeners(SlugListener.class)
-    public static class Loan implements ISluggable {
+    public static class Loan implements Permalinked, Valued {
         /**
          * The identifier, assigned by the application.
          */
@@ -1290,15 +1313,27 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          *
          * @return The permalink.
          */
+        @Override
         public String getPermalink() {
             return permalink;
         }
 
         /**
-         * Changes the permalink.
+         * Lists what the application has given this entity.
          *
-         * @param permalink The new value.
+         * @return The values.
          */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getShelfMark(), getTitle());
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
@@ -1311,7 +1346,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Table(name = "seats")
     @IdClass(ShelfMark.class)
     @EntityListeners(SlugListener.class)
-    public static class Seat implements ISluggable {
+    public static class Seat implements Permalinked, Valued {
         /**
          * The first part of the identifier.
          */
@@ -1397,15 +1432,27 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          *
          * @return The permalink.
          */
+        @Override
         public String getPermalink() {
             return permalink;
         }
 
         /**
-         * Changes the permalink.
+         * Lists what the application has given this entity.
          *
-         * @param permalink The new value.
+         * @return The values.
          */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
@@ -1471,7 +1518,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Table(name = "invitations")
     @IdClass(TenantKey.class)
     @EntityListeners(SlugListener.class)
-    public static class Invitation implements ISluggable {
+    public static class Invitation implements Permalinked, Valued {
         /**
          * The first part of the identifier.
          */
@@ -1530,8 +1577,29 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          *
          * @return The permalink.
          */
+        @Override
         public String getPermalink() {
             return permalink;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(tenant, id, title);
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
+        public void setPermalink(String permalink) {
+            this.permalink = permalink;
         }
     }
 
@@ -1542,7 +1610,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Table(name = "parcels")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"title", "size"})
-    public static class Parcel implements ISluggable {
+    public static class Parcel implements ISluggable, Valued {
         /**
          * Assigned by the application.
          */
@@ -1617,6 +1685,16 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(id, title, weight);
+        }
     }
 
     /**
@@ -1625,7 +1703,7 @@ class SlugAnnotationIT extends SlugIntegrationTest {
     @Entity
     @Table(name = "coupons")
     @EntityListeners(SlugListener.class)
-    public static class Coupon implements ISluggable {
+    public static class Coupon implements Permalinked, Valued {
         /**
          * Assigned by the application.
          */
@@ -1690,8 +1768,29 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          *
          * @return The slug.
          */
+        @Override
         public String getPermalink() {
             return permalink;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(title, id);
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        @Override
+        public void setPermalink(String permalink) {
+            this.permalink = permalink;
         }
     }
 

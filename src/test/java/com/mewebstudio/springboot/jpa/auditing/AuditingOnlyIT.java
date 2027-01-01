@@ -15,10 +15,9 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.data.annotation.CreatedDate;
 import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 import org.springframework.data.jpa.repository.config.EnableJpaAuditing;
-import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -48,7 +47,9 @@ class AuditingOnlyIT {
         });
     }
 
-    /** An application with auditing. */
+    /**
+     * An application with auditing.
+     */
     @Configuration
     @EnableAutoConfiguration
     @EnableJpaAuditing
@@ -56,24 +57,28 @@ class AuditingOnlyIT {
     static class AuditingOnlyApplication {
     }
 
-    /** Has a slug, but only the listener of the auditing. */
+    /**
+     * Has a slug, but only the listener of the auditing.
+     */
     @Entity
     @EntityListeners(AuditingEntityListener.class)
     public static class AuditedOnly implements ISluggable {
-        /** Assigned by the application. */
+        /**
+         * Assigned by the application.
+         */
         @Id
         private String id;
 
-        /** The source of the slug. */
+        /**
+         * The source of the slug.
+         */
         @SlugSource
         private String title;
 
-        /** The slug. */
+        /**
+         * The slug.
+         */
         @Slug
         private String permalink;
-
-        /** Set by the auditing. */
-        @CreatedDate
-        private Instant createdAt;
     }
 }

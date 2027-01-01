@@ -20,6 +20,10 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
+
+import java.util.Arrays;
+import java.util.Collections;
+
 import org.hibernate.annotations.Generated;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -31,7 +35,6 @@ import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.context.TestConstructor;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -52,14 +55,26 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 /**
  * The database, the applications, the entities and the base class that the integration tests share.
  */
 public final class IntegrationTestSupport {
     /**
-     * Only holds nested types.
+     * Only holds nested types and what they share.
      */
     private IntegrationTestSupport() {
+    }
+
+    /**
+     * Reads the values of a fixture.
+     *
+     * @param entity Any entity.
+     * @return Its values, or nothing if it does not list any.
+     */
+    private static List<Object> valuesOf(Object entity) {
+        return entity instanceof Valued valued ? valued.values() : List.of();
     }
 
     /**
@@ -215,6 +230,38 @@ public final class IntegrationTestSupport {
     }
 
     /**
+     * A fixture whose slug property is called "permalink".
+     */
+    public interface Permalinked extends ISluggable {
+        /**
+         * Reads the slug.
+         *
+         * @return The slug.
+         */
+        String getPermalink();
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param permalink The slug.
+         */
+        void setPermalink(String permalink);
+    }
+
+    /**
+     * A fixture that can tell which values the application has given it. The library only writes slugs, so
+     * {@link SlugIntegrationTest#persist} expects these values to be the same after an entity has been persisted.
+     */
+    public interface Valued {
+        /**
+         * Lists the values.
+         *
+         * @return Everything that is neither a slug nor written by the database or by a callback.
+         */
+        List<Object> values();
+    }
+
+    /**
      * Lets the tests read the slug of any entity. The library knows nothing of it: it looks for {@link Slug}.
      */
     public interface Slugged extends ISluggable {
@@ -319,7 +366,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "Post")
     @Table(name = "posts")
     @EntityListeners(SlugListener.class)
-    public static class Post extends EntityWithSlug {
+    public static class Post extends EntityWithSlug implements Valued {
         /**
          * The source of the slug.
          */
@@ -419,6 +466,16 @@ public final class IntegrationTestSupport {
         public void setNote(String note) {
             this.note = note;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getNote());
+        }
     }
 
     /**
@@ -427,7 +484,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "AssignedPost")
     @Table(name = "assigned_posts")
     @EntityListeners(SlugListener.class)
-    public static class AssignedPost implements Slugged {
+    public static class AssignedPost implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -541,6 +598,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
     }
 
     /**
@@ -549,7 +616,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "NotifyingPost")
     @Table(name = "notifying_posts")
     @EntityListeners(SlugListener.class)
-    public static class NotifyingPost implements Slugged {
+    public static class NotifyingPost implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -573,7 +640,8 @@ public final class IntegrationTestSupport {
          * What to do when the slug has been generated, but Hibernate has not accepted the entity yet.
          */
         @Transient
-        private Runnable beforeInsert = () -> { };
+        private Runnable beforeInsert = () -> {
+        };
 
         /**
          * For Hibernate.
@@ -628,6 +696,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(id, title);
+        }
     }
 
     /**
@@ -647,7 +725,7 @@ public final class IntegrationTestSupport {
     @Table(name = "editions")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"title", "number", "format"})
-    public static class Edition extends EntityWithUniqueSlug {
+    public static class Edition extends EntityWithUniqueSlug implements Valued {
         /**
          * The first part of the slug.
          */
@@ -702,30 +780,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the number.
          *
          * @return The number.
          */
         public Long getNumber() {
             return number;
-        }
-
-        /**
-         * Changes the number.
-         *
-         * @param number The new value.
-         */
-        public void setNumber(Long number) {
-            this.number = number;
         }
 
         /**
@@ -738,12 +798,13 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the format.
+         * Lists what the application has given this entity.
          *
-         * @param format The new value.
+         * @return The values.
          */
-        public void setFormat(EditionFormat format) {
-            this.format = format;
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getTitle(), getNumber(), getFormat());
         }
     }
 
@@ -754,7 +815,7 @@ public final class IntegrationTestSupport {
     @Table(name = "listings")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"title", "referenceNumber"})
-    public static class Listing extends EntityWithSlug {
+    public static class Listing extends EntityWithSlug implements Valued {
         /**
          * The first part of the slug.
          */
@@ -869,6 +930,16 @@ public final class IntegrationTestSupport {
         public void setNote(String note) {
             this.note = note;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getNote());
+        }
     }
 
     /**
@@ -877,7 +948,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "Ticket")
     @Table(name = "tickets")
     @EntityListeners(SlugListener.class)
-    public static class Ticket extends EntityWithUniqueSlug {
+    public static class Ticket extends EntityWithUniqueSlug implements Valued {
         /**
          * The source of the slug. It has to be converted to text.
          */
@@ -909,12 +980,13 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the number.
+         * Lists what the application has given this entity.
          *
-         * @param number The new value.
+         * @return The values.
          */
-        public void setNumber(long number) {
-            this.number = number;
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getNumber());
         }
     }
 
@@ -925,7 +997,7 @@ public final class IntegrationTestSupport {
     @Table(name = "translations",
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "slug"}))
     @EntityListeners(SlugListener.class)
-    public static class Translation extends EntityWithSlug {
+    public static class Translation extends EntityWithSlug implements Valued {
         /**
          * Part of the unique constraint.
          */
@@ -971,30 +1043,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -1016,6 +1070,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getTitle());
+        }
     }
 
     /**
@@ -1024,7 +1088,7 @@ public final class IntegrationTestSupport {
      */
     @Entity(name = "Category")
     @Table(name = "categories")
-    public static class Category extends EntityWithUuid {
+    public static class Category extends EntityWithUuid implements Valued {
         /**
          * Part of the slugs of dependent entities.
          */
@@ -1094,6 +1158,16 @@ public final class IntegrationTestSupport {
         public String getLabel() {
             return name + " label";
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getDescription(), getLabel());
+        }
     }
 
     /**
@@ -1103,7 +1177,7 @@ public final class IntegrationTestSupport {
     @Table(name = "articles")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class Article extends EntityWithUniqueSlug {
+    public static class Article extends EntityWithUniqueSlug implements Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -1190,6 +1264,16 @@ public final class IntegrationTestSupport {
         public void setNote(String note) {
             this.note = note;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
     }
 
     /**
@@ -1200,7 +1284,7 @@ public final class IntegrationTestSupport {
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "slug"}))
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class ArticleTranslation extends EntityWithSlug {
+    public static class ArticleTranslation extends EntityWithSlug implements Valued {
         /**
          * Part of the unique constraint.
          */
@@ -1253,15 +1337,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the category.
          *
          * @return The category.
@@ -1271,30 +1346,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the category.
-         *
-         * @param category The new value.
-         */
-        public void setCategory(Category category) {
-            this.category = category;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -1316,6 +1373,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getCategory(), getTitle());
+        }
     }
 
     /**
@@ -1326,7 +1393,7 @@ public final class IntegrationTestSupport {
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "url_slug"}))
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class Guide extends EntityWithSlug {
+    public static class Guide extends EntityWithSlug implements Valued {
         /**
          * Part of the unique constraint.
          */
@@ -1379,30 +1446,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the category.
          *
          * @return The category.
          */
         public Category getCategory() {
             return category;
-        }
-
-        /**
-         * Changes the category.
-         *
-         * @param category The new value.
-         */
-        public void setCategory(Category category) {
-            this.category = category;
         }
 
         /**
@@ -1442,6 +1491,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getCategory(), getTitle());
+        }
     }
 
     /**
@@ -1453,7 +1512,7 @@ public final class IntegrationTestSupport {
         @UniqueConstraint(columnNames = {"tenant", "slug"})
     })
     @EntityListeners(SlugListener.class)
-    public static class Page implements Slugged {
+    public static class Page implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -1532,15 +1591,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the tenant.
          *
          * @return The tenant.
@@ -1550,30 +1600,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the tenant.
-         *
-         * @param tenant The new value.
-         */
-        public void setTenant(String tenant) {
-            this.tenant = tenant;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -1595,6 +1627,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getTenant(), getTitle());
+        }
     }
 
     /**
@@ -1602,8 +1644,10 @@ public final class IntegrationTestSupport {
      */
     public static final class Newsroom {
         /**
-         * Only holds a nested type.
+         * The table of {@link Dispatch}.
          */
+        private static final String DISPATCHES = "dispatches";
+
         private Newsroom() {
         }
 
@@ -1611,10 +1655,10 @@ public final class IntegrationTestSupport {
          * A nested class, whose name in queries is therefore not its simple name.
          */
         @Entity
-        @Table(name = "dispatches")
+        @Table(name = Newsroom.DISPATCHES)
         @EntityListeners(SlugListener.class)
         @SlugSource(fields = {"category.name", "title"})
-        public static class Dispatch extends EntityWithUuid implements ISluggable {
+        public static class Dispatch extends EntityWithUuid implements Slugged, Valued {
             /**
              * The related entity that the slug is built from.
              */
@@ -1655,8 +1699,29 @@ public final class IntegrationTestSupport {
              *
              * @return The slug.
              */
+            @Override
             public String getSlug() {
                 return slug;
+            }
+
+            /**
+             * Lists what the application has given this entity.
+             *
+             * @return The values.
+             */
+            @Override
+            public List<Object> values() {
+                return Arrays.asList(category, title);
+            }
+
+            /**
+             * Assigns a slug by hand.
+             *
+             * @param slug The slug.
+             */
+            @Override
+            public void setSlug(String slug) {
+                this.slug = slug;
             }
         }
     }
@@ -1668,7 +1733,7 @@ public final class IntegrationTestSupport {
     @Table(name = "circulars")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class Circular extends EntityWithUuid implements ISluggable {
+    public static class Circular extends EntityWithUuid implements Slugged, Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -1709,8 +1774,29 @@ public final class IntegrationTestSupport {
          *
          * @return The slug.
          */
+        @Override
         public String getSlug() {
             return slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(category, title);
+        }
+
+        /**
+         * Assigns a slug by hand.
+         *
+         * @param slug The slug.
+         */
+        @Override
+        public void setSlug(String slug) {
+            this.slug = slug;
         }
     }
 
@@ -1721,7 +1807,7 @@ public final class IntegrationTestSupport {
     @Table(name = "versioned_articles")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.name", "title"})
-    public static class VersionedArticle extends EntityWithUniqueSlug {
+    public static class VersionedArticle extends EntityWithUniqueSlug implements Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -1771,30 +1857,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the category.
-         *
-         * @param category The new value.
-         */
-        public void setCategory(Category category) {
-            this.category = category;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -1823,6 +1891,16 @@ public final class IntegrationTestSupport {
         public long getVersion() {
             return version;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getCategory(), getTitle());
+        }
     }
 
     /**
@@ -1832,7 +1910,7 @@ public final class IntegrationTestSupport {
     @Table(name = "labelled_articles")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"category.label", "title"})
-    public static class LabelledArticle extends EntityWithUniqueSlug {
+    public static class LabelledArticle extends EntityWithUniqueSlug implements Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -1871,15 +1949,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the category.
-         *
-         * @param category The new value.
-         */
-        public void setCategory(Category category) {
-            this.category = category;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
@@ -1889,12 +1958,13 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
+         * Lists what the application has given this entity.
          *
-         * @param title The new value.
+         * @return The values.
          */
-        public void setTitle(String title) {
-            this.title = title;
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getCategory(), getTitle());
         }
     }
 
@@ -1905,7 +1975,7 @@ public final class IntegrationTestSupport {
     @Table(name = "comparisons")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"first.name", "second.name"})
-    public static class Comparison extends EntityWithUniqueSlug {
+    public static class Comparison extends EntityWithUniqueSlug implements Valued {
         /**
          * The first part of the slug.
          */
@@ -1945,15 +2015,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the first category.
-         *
-         * @param first The new value.
-         */
-        public void setFirst(Category first) {
-            this.first = first;
-        }
-
-        /**
          * Reads the second category.
          *
          * @return The second category.
@@ -1963,12 +2024,13 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the second category.
+         * Lists what the application has given this entity.
          *
-         * @param second The new value.
+         * @return The values.
          */
-        public void setSecond(Category second) {
-            this.second = second;
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getFirst(), getSecond());
         }
     }
 
@@ -1979,7 +2041,7 @@ public final class IntegrationTestSupport {
     @Table(name = "publications")
     @Inheritance(strategy = InheritanceType.SINGLE_TABLE)
     @EntityListeners(SlugListener.class)
-    public abstract static class Publication implements Slugged {
+    public abstract static class Publication implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -2044,15 +2106,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the slug.
          *
          * @return The slug.
@@ -2070,6 +2123,16 @@ public final class IntegrationTestSupport {
         @Override
         public void setSlug(String slug) {
             this.slug = slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
         }
     }
 
@@ -2170,7 +2233,7 @@ public final class IntegrationTestSupport {
      */
     @Entity(name = "Photo")
     @EntityListeners(SlugListener.class)
-    public static class Photo extends Medium implements Slugged {
+    public static class Photo extends Medium implements Slugged, Valued {
         /**
          * Part of the unique constraint.
          */
@@ -2220,30 +2283,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the locale.
-         *
-         * @param locale The new value.
-         */
-        public void setLocale(String locale) {
-            this.locale = locale;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -2265,6 +2310,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getTitle());
+        }
     }
 
     /**
@@ -2272,7 +2327,7 @@ public final class IntegrationTestSupport {
      */
     @Entity(name = "Video")
     @EntityListeners(SlugListener.class)
-    public static class Video extends Medium implements Slugged {
+    public static class Video extends Medium implements Slugged, Valued {
         /**
          * Part of the unique constraint.
          */
@@ -2322,30 +2377,12 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the language.
-         *
-         * @param language The new value.
-         */
-        public void setLanguage(String language) {
-            this.language = language;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
          */
         public String getTitle() {
             return title;
-        }
-
-        /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
         }
 
         /**
@@ -2367,6 +2404,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLanguage(), getTitle());
+        }
     }
 
     /**
@@ -2376,7 +2423,7 @@ public final class IntegrationTestSupport {
     @Table(name = "vehicles")
     @Inheritance(strategy = InheritanceType.JOINED)
     @EntityListeners(SlugListener.class)
-    public abstract static class Vehicle implements Slugged {
+    public abstract static class Vehicle implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -2441,15 +2488,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the slug.
          *
          * @return The slug.
@@ -2467,6 +2505,16 @@ public final class IntegrationTestSupport {
         @Override
         public void setSlug(String slug) {
             this.slug = slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
         }
     }
 
@@ -2523,7 +2571,7 @@ public final class IntegrationTestSupport {
     @Table(name = "documents")
     @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
     @EntityListeners(SlugListener.class)
-    public abstract static class Document implements Slugged {
+    public abstract static class Document implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -2588,15 +2636,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the slug.
          *
          * @return The slug.
@@ -2614,6 +2653,16 @@ public final class IntegrationTestSupport {
         @Override
         public void setSlug(String slug) {
             this.slug = slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
         }
     }
 
@@ -2668,7 +2717,7 @@ public final class IntegrationTestSupport {
      */
     @MappedSuperclass
     @EntityListeners(SlugListener.class)
-    public abstract static class Exhibit implements Slugged {
+    public abstract static class Exhibit implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -2733,15 +2782,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
-         *
-         * @param title The new value.
-         */
-        public void setTitle(String title) {
-            this.title = title;
-        }
-
-        /**
          * Reads the slug.
          *
          * @return The slug.
@@ -2759,6 +2799,16 @@ public final class IntegrationTestSupport {
         @Override
         public void setSlug(String slug) {
             this.slug = slug;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
         }
     }
 
@@ -2815,7 +2865,7 @@ public final class IntegrationTestSupport {
     @Table(name = "leaflets",
         uniqueConstraints = @UniqueConstraint(columnNames = {"locale", "slug"}))
     @EntityListeners(SlugListener.class)
-    public static class Leaflet implements Slugged {
+    public static class Leaflet implements Slugged, Valued {
         /**
          * Assigned by the application. The annotation on its getter selects property access.
          */
@@ -2932,6 +2982,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getLocale(), getTitle());
+        }
     }
 
     /**
@@ -2939,7 +2999,7 @@ public final class IntegrationTestSupport {
      */
     @Entity(name = "Author")
     @Table(name = "authors")
-    public static class Author extends EntityWithUuid {
+    public static class Author extends EntityWithUuid implements Valued {
         /**
          * The source of the slug.
          */
@@ -2967,6 +3027,16 @@ public final class IntegrationTestSupport {
          */
         public void rename(String name) {
             this.name = name;
+        }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(name);
         }
     }
 
@@ -2998,7 +3068,7 @@ public final class IntegrationTestSupport {
     @Table(name = "essays")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"author.name", "title"})
-    public static class Essay extends EntityWithUniqueSlug {
+    public static class Essay extends EntityWithUniqueSlug implements Valued {
         /**
          * The related entity that the slug is built from.
          */
@@ -3037,15 +3107,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the author.
-         *
-         * @param author The new value.
-         */
-        public void setAuthor(Author author) {
-            this.author = author;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
@@ -3055,12 +3116,13 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
+         * Lists what the application has given this entity.
          *
-         * @param title The new value.
+         * @return The values.
          */
-        public void setTitle(String title) {
-            this.title = title;
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getAuthor(), getTitle());
         }
     }
 
@@ -3070,7 +3132,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "Section")
     @Table(name = "sections")
     @EntityListeners(SlugListener.class)
-    public static class Section extends EntityWithUniqueSlug {
+    public static class Section extends EntityWithUniqueSlug implements Valued {
         /**
          * The source of the slug, and thereby of the slugs that depend on it.
          */
@@ -3109,6 +3171,16 @@ public final class IntegrationTestSupport {
         public void setTitle(String title) {
             this.title = title;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
+        }
     }
 
     /**
@@ -3118,7 +3190,7 @@ public final class IntegrationTestSupport {
     @Table(name = "stories")
     @EntityListeners(SlugListener.class)
     @SlugSource(fields = {"section.slug", "title"})
-    public static class Story extends EntityWithUniqueSlug {
+    public static class Story extends EntityWithUniqueSlug implements Valued {
         /**
          * The related entity whose slug is part of this one.
          */
@@ -3157,15 +3229,6 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the section.
-         *
-         * @param section The new value.
-         */
-        public void setSection(Section section) {
-            this.section = section;
-        }
-
-        /**
          * Reads the title.
          *
          * @return The title.
@@ -3182,6 +3245,16 @@ public final class IntegrationTestSupport {
         public void setTitle(String title) {
             this.title = title;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(getSection(), getTitle());
+        }
     }
 
     /**
@@ -3190,7 +3263,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "Memo")
     @Table(name = "memos")
     @EntityListeners(SlugListener.class)
-    public static class Memo implements ISluggable {
+    public static class Memo implements Permalinked, Valued {
         /**
          * Issued by the insert. It is 0 until then, not null.
          */
@@ -3245,28 +3318,31 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Changes the title.
+         * Lists what the application has given this entity.
          *
-         * @param title The new value.
+         * @return The values.
          */
-        public void setTitle(String title) {
-            this.title = title;
+        @Override
+        public List<Object> values() {
+            return Collections.singletonList(getTitle());
         }
 
         /**
-         * Reads the permalink.
+         * Reads the slug.
          *
-         * @return The permalink.
+         * @return The slug.
          */
+        @Override
         public String getPermalink() {
             return permalink;
         }
 
         /**
-         * Changes the permalink.
+         * Assigns a slug by hand.
          *
-         * @param permalink The new value.
+         * @param permalink The slug.
          */
+        @Override
         public void setPermalink(String permalink) {
             this.permalink = permalink;
         }
@@ -3279,7 +3355,7 @@ public final class IntegrationTestSupport {
     @Table(name = "contracts")
     @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
     @EntityListeners(SlugListener.class)
-    public static class Contract implements Slugged {
+    public static class Contract implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -3335,6 +3411,16 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(id, title);
+        }
     }
 
     /**
@@ -3366,7 +3452,7 @@ public final class IntegrationTestSupport {
     @Entity(name = "Tariff")
     @Table(name = "tariffs", uniqueConstraints = @UniqueConstraint(columnNames = {"amount", "slug"}))
     @EntityListeners(SlugListener.class)
-    public static class Tariff implements Slugged {
+    public static class Tariff implements Slugged, Valued {
         /**
          * Assigned by the application.
          */
@@ -3429,17 +3515,33 @@ public final class IntegrationTestSupport {
         public void setSlug(String slug) {
             this.slug = slug;
         }
+
+        /**
+         * Lists what the application has given this entity.
+         *
+         * @return The values.
+         */
+        @Override
+        public List<Object> values() {
+            return Arrays.asList(id, amount, title);
+        }
     }
 
     /**
      * What the integration tests share: a clean database, transactions and access to stored slugs.
      */
-    @TestConstructor(autowireMode = TestConstructor.AutowireMode.ALL)
     abstract static class SlugIntegrationTest {
         /**
-         * Lists the tables that Hibernate has created.
+         * Empties the tables that Hibernate has created, all at once because they refer to each other.
          */
-        private static final String SELECT_TABLES = "select tablename from pg_tables where schemaname = 'public'";
+        private static final String TRUNCATE_TABLES = """
+            do 'begin
+                execute (
+                    select ''truncate '' || string_agg(format(''%I'', tablename), '', '')
+                    from pg_tables where schemaname = ''public''
+                );
+            end'
+            """;
 
         /**
          * The factory of the application under test.
@@ -3489,8 +3591,7 @@ public final class IntegrationTestSupport {
          */
         @BeforeEach
         void emptyTables() {
-            List<String> tables = jdbc.queryForList(SELECT_TABLES, String.class);
-            jdbc.execute("truncate " + String.join(", ", tables));
+            jdbc.execute(TRUNCATE_TABLES);
         }
 
         /**
@@ -3514,17 +3615,18 @@ public final class IntegrationTestSupport {
         }
 
         /**
-         * Saves a new entity in a transaction of its own.
+         * Saves a new entity in a transaction of its own, and expects the values of a {@link Valued} one to stay as they
+         * were: only its slug may change.
          *
          * @param <T>    The entity type.
          * @param entity The entity.
          * @return The same entity, detached.
          */
         protected <T> T persist(T entity) {
-            return inTransaction(() -> {
-                entityManager.persist(entity);
-                return entity;
-            });
+            List<Object> values = valuesOf(entity);
+            inTransaction(() -> entityManager.persist(entity));
+            assertThat(valuesOf(entity)).as("values of %s", entity.getClass().getSimpleName()).isEqualTo(values);
+            return entity;
         }
 
         /**

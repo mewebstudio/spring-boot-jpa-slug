@@ -58,6 +58,10 @@
         <!-- The default line. The published classes are compiled against it. Spring Boot 3.5: profile spring-boot-3. -->
         <spring-boot.version>4.2.1</spring-boot.version>
         <testcontainers.version>2.0.5</testcontainers.version>
+        <!-- Newer than what the test dependencies ask for, because of known vulnerabilities -->
+        <commons-codec.version>1.23.0</commons-codec.version>
+        <commons-lang3.version>3.22.0</commons-lang3.version>
+        <objenesis.version>3.6</objenesis.version>
         <maven-surefire-plugin.version>3.7.0</maven-surefire-plugin.version>
         <maven-source-plugin.version>3.3.1</maven-source-plugin.version>
         <maven-javadoc-plugin.version>3.10.1</maven-javadoc-plugin.version>
@@ -69,6 +73,22 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- Transitive dependencies of the tests; consumers do not inherit this section -->
+            <dependency>
+                <groupId>commons-codec</groupId>
+                <artifactId>commons-codec</artifactId>
+                <version>${commons-codec.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.commons</groupId>
+                <artifactId>commons-lang3</artifactId>
+                <version>${commons-lang3.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.objenesis</groupId>
+                <artifactId>objenesis</artifactId>
+                <version>${objenesis.version}</version>
+            </dependency>
             <!-- Imported before Spring Boot so that every Boot line runs with the same Testcontainers version. -->
             <dependency>
                 <groupId>org.testcontainers</groupId>
@@ -104,6 +124,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
+            <exclusions>
+                <!-- No test reads JSON, and its parser has a known vulnerability without a fixed version -->
+                <exclusion>
+                    <groupId>org.skyscreamer</groupId>
+                    <artifactId>jsonassert</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>org.testcontainers</groupId>
