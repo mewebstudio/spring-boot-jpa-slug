@@ -1,323 +1,447 @@
 package com.mewebstudio.springboot.jpa.slug;
 
-import jakarta.persistence.Column;
 import jakarta.persistence.EntityManager;
-import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PrePersist;
 import jakarta.persistence.PreUpdate;
-import jakarta.persistence.Table;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
+import org.hibernate.Hibernate;
+import org.hibernate.engine.spi.SessionImplementor;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.orm.jpa.SharedEntityManagerCreator;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
-import java.util.HashMap;
+import java.math.BigDecimal;
+import java.time.temporal.TemporalAccessor;
 import java.util.List;
-import java.util.Map;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
- * JPA entity listener for generating and updating slugs on entities
- * that implement the {@link ISlugSupport} interface.
+ * JPA entity listener for generating and updating slugs on entities that implement {@link ISluggable}.
  *
- * <p>Supports three slug source modes (evaluated in priority order):
+ * <p>Supports two slug source modes (evaluated in priority order):</p>
  * <ol>
- *   <li>Class-level {@code @SlugField(fields = {"f1", "f2"})} — joins multiple field values
- *       (dot-notation supported for related entity fields).</li>
- *   <li>Field-level {@code @SlugField} — backward-compatible single-field mode.</li>
+ *   <li>Class-level {@code @SlugSource(fields = {"f1", "f2"})} — joins multiple property values (dot-notation
+ *       supported).</li>
+ *   <li>Property-level {@code @SlugSource} — uses the value of one property.</li>
  * </ol>
  *
- * <p>Slug is regenerated only when the slug source value changes.
+ * <p>A slug is regenerated only when the slug source value changes, and only if it was generated from the previous
+ * value. A slug assigned by the application is kept, see {@link #handle}.</p>
+ *
+ * <p>Hibernate asks Spring to create this class, and Spring passes the constructor argument. That happens while the
+ * {@link EntityManagerFactory} is still being built, so the argument is a handle that resolves the factory later:
+ * asking for the factory itself at that point is a circular reference.</p>
+ *
+ * @see ISluggable
+ * @see Slug
+ * @see SlugSource
+ * @see SlugUtil
+ * @see SlugRegistry
+ * @see SlugOperationException
  */
-public class SlugListener {
+public final class SlugListener {
     /**
-     * The entity manager used for database operations.
-     * This is injected by the Spring container.
+     * Reports slug sources that cannot be used.
      */
-    @PersistenceContext
-    private EntityManager entityManager;
+    private static final Log logger = LogFactory.getLog(SlugListener.class);
 
     /**
-     * Default constructor for SlugListener.
+     * Provides the factory once it is needed.
      */
-    public SlugListener() {
+    private final ObjectProvider<EntityManagerFactory> entityManagerFactory;
+
+    /**
+     * The factory and what belongs to it. Resolved on first use, never during start-up.
+     */
+    private volatile Jpa jpa;
+
+    /**
+     * The factory of the application, and the entity manager that takes part in the current transaction. The listener
+     * owns neither and must not close them.
+     *
+     * @param factory       The factory.
+     * @param entityManager A shared entity manager, used to find out what is stored for an updated entity.
+     */
+    private record Jpa(EntityManagerFactory factory, EntityManager entityManager) {
     }
 
     /**
-     * JPA callback method invoked before persist or update operations.
-     * Handles slug generation and assignment for entities that support slugs.
+     * Creates the listener. Spring calls this when Hibernate asks for it.
      *
-     * @param entity The entity object being persisted or updated.
+     * @param entityManagerFactory Provides the {@link EntityManagerFactory} once it is needed.
+     */
+    public SlugListener(ObjectProvider<EntityManagerFactory> entityManagerFactory) {
+        this.entityManagerFactory = entityManagerFactory;
+    }
+
+    /**
+     * Handles the slug generation and update logic for entities that implement {@link ISluggable}. This method is
+     * invoked before persisting or updating an entity. Other entities are ignored.
+     *
+     * <p>An empty slug is always generated. A slug that is already set is regenerated only when the slug source changed
+     * and the slug was generated from the previous source. Any other slug was chosen by the application, or its origin
+     * is unknown; it is kept. The application can clear it to have it generated again.</p>
+     *
+     * @param entity The entity instance being processed.
+     * @throws SlugOperationException If slug generation fails or the generated slug is invalid.
      */
     @PrePersist
     @PreUpdate
     public void handle(Object entity) {
-        if (!(entity instanceof ISlugSupport<?> slugEntity)) {
-            return;
-        }
+        if (!(entity instanceof ISluggable sluggable)) return;
 
         try {
+            SlugMappings mappings = SlugMappings.of(jpa().factory);
+            // An entity of the former model can have a slug that is not mapped to a column
+            SlugMapping mapping = mappings.find(entity.getClass());
+            SlugColumn column = mapping == null ? null : mapping.column();
+
             String sourceValue = findSlugFieldValue(entity);
-            if (sourceValue == null || sourceValue.isBlank()) {
-                return;
+            String slug = mappings.slugOf(sluggable);
+            SlugTransaction transaction = SlugTransaction.current();
+            // Hibernate also calls this method for flushes that it does not carry out in the end.
+            boolean isUnwritten = column != null && transaction != null
+                && transaction.isGenerated(sluggable, column, slug);
+            // The application can discard an insert, and save the entity again later.
+            boolean isMissing = slug == null || slug.isBlank()
+                || column != null && transaction != null && transaction.isDiscarded(sluggable, column, slug);
+            boolean isGenerated = sourceValue != null && !sourceValue.isBlank()
+                && (isMissing || isSlugOutdated(sluggable, slug, sourceValue, isUnwritten, mappings));
+            if (isGenerated) {
+                mappings.setSlug(sluggable, generateSlug(sluggable, sourceValue, mappings));
             }
-
-            if (slugEntity.getSlug() != null && !isSlugSourceChanged(entity, sourceValue)) {
-                return;
+            if (column != null && transaction != null) {
+                transaction.reserve(sluggable, mappings, isGenerated || isUnwritten);
             }
-
-            String slug = SlugUtil.generate(sourceValue);
-            if (slug == null || slug.isBlank()) {
-                throw new SlugOperationException("Generated base slug is null or blank for value: " + sourceValue);
-            }
-
-            Map<String, Object> constraintFields = getCompositeUniqueConstraintFields(entity);
-            String generatedSlug = SlugRegistry.getSlugProvider().generateSlug(entity, slug, constraintFields);
-            if (generatedSlug == null || generatedSlug.isBlank()) {
-                throw new SlugOperationException("Generated slug is blank for base: " + slug);
-            }
-
-            slugEntity.setSlug(generatedSlug);
         } catch (Exception e) {
             throw new SlugOperationException("SlugListener failed: " + e.getMessage(), e);
         }
     }
 
     /**
-     * Checks whether the slug source field value has changed compared to the original persisted entity.
+     * Returns the factory and its shared entity manager. Hibernate creates this listener before the factory is ready,
+     * so they cannot be resolved earlier. Threads that come here at the same time can each build a pair; the pairs are
+     * interchangeable.
      *
-     * @param entity         The current entity instance.
-     * @param newSourceValue The current value of the slug source field.
-     * @return true if the source value has changed, false otherwise.
+     * @return The factory and the entity manager.
      */
-    private boolean isSlugSourceChanged(Object entity, String newSourceValue) {
-        try {
-            Object originalEntity = entityManager.find(entity.getClass(), ((ISlugSupport<?>) entity).getId());
-            String originalValue = findSlugFieldValue(originalEntity);
-            return !newSourceValue.equals(originalValue);
-        } catch (Exception e) {
-            return true;
+    private Jpa jpa() {
+        Jpa result = jpa;
+        if (result == null) {
+            EntityManagerFactory factory = EntityManagerFactories.require(entityManagerFactory);
+            result = new Jpa(factory, SharedEntityManagerCreator.createSharedEntityManager(factory));
+            jpa = result;
         }
-    }
-
-    /**
-     * Extracts field values for composite unique constraints that include the {@code slug} column.
-     *
-     * @param entity The entity to inspect.
-     * @return A map of column name to field value for each non-slug column in a composite unique constraint.
-     */
-    private Map<String, Object> getCompositeUniqueConstraintFields(Object entity) {
-        Map<String, Object> result = new HashMap<>();
-
-        try {
-            Table tableAnnotation = entity.getClass().getAnnotation(Table.class);
-            if (tableAnnotation == null) return result;
-
-            // Find unique constraints that include "slug"
-            for (var constraint : tableAnnotation.uniqueConstraints()) {
-                String[] columnNames = constraint.columnNames();
-
-                // This is a composite constraint with slug, extract other field values
-                if (containsSlug(columnNames) && columnNames.length > 1) {
-                    for (String columnName : columnNames) {
-                        if (!"slug".equals(columnName)) {
-                            // Find the field with this column name
-                            Object fieldValue = findFieldValueByColumnName(entity, columnName);
-                            if (fieldValue != null) {
-                                result.put(columnName, fieldValue);
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            // If we can't determine composite constraints, return empty map
-        }
-
         return result;
     }
 
     /**
-     * Checks if the array contains a "slug" column.
+     * Checks if the slug of an entity still is the one generated from the previous source, while the source has moved
+     * on. A slug that the application changed in this update is never outdated.
      *
-     * @param columnNames Array of column names
-     * @return true if contains "slug", false otherwise
+     * @param entity         The entity instance being processed.
+     * @param slug           The current slug of the entity.
+     * @param newSourceValue The new slug source value derived from the entity's annotated fields.
+     * @param isUnwritten    Whether the library generated the slug, but it has not been written yet.
+     * @param mappings       The slug mappings of the entity manager.
+     * @return True if the current slug belongs to a previous source value, false if it has to be kept.
      */
-    private boolean containsSlug(String[] columnNames) {
-        for (String name : columnNames) {
-            if ("slug".equals(name)) return true;
-        }
-        return false;
+    private boolean isSlugOutdated(
+        ISluggable entity, String slug, String newSourceValue, boolean isUnwritten, SlugMappings mappings
+    ) {
+        if (isGeneratedFrom(slug, newSourceValue)) return false;
+        if (isUnwritten) return true;
+
+        // Related entities can change in the same flush, so the previous source needs their last written state, too.
+        SessionImplementor session = jpa().entityManager.contains(entity)
+            ? jpa().entityManager.unwrap(SessionImplementor.class)
+            : null;
+        ISluggable stored = findStoredState(entity, session, mappings);
+        if (stored == null) return false;
+        // The stored copy has no slug if it is not mapped to a column, so there is nothing to compare
+        boolean isStoredSlug = mappings.find(entity.getClass()) == null || slug.equals(mappings.slugOf(stored));
+        return isStoredSlug && isGeneratedFromPrevious(slug, stored, value -> {
+            Object previous = session == null ? null : EntityStates.lastWrittenState(session, value);
+            return previous == null ? value : previous;
+        });
     }
 
     /**
-     * Finds a field value by its column name from @Column annotation.
+     * Returns a separate instance that carries the entity's last written state. An entity that the current transactional
+     * {@link EntityManager} does not manage is either about to be persisted or belongs to an application-managed
+     * {@code EntityManager}. The database tells the two apart, unless there is no id yet.
      *
-     * @param entity     The entity to inspect.
-     * @param columnName The database column name.
-     * @return The field value, or null if not found.
+     * @param entity   The entity instance being processed.
+     * @param session  The session that manages the entity, or null if the current one does not.
+     * @param mappings The slug mappings of the entity manager.
+     * @return The instance, or null if the entity is new or its stored state is unknown.
      */
-    private Object findFieldValueByColumnName(Object entity, String columnName) {
-        for (Field field : entity.getClass().getDeclaredFields()) {
-            field.setAccessible(true);
-
-            // Check @Column annotation
-            Column columnAnnotation = field.getAnnotation(Column.class);
-            if (columnAnnotation != null && columnName.equals(columnAnnotation.name())) {
-                try { return field.get(entity); } catch (Exception e) { return null; }
-            }
-            if (field.getName().equalsIgnoreCase(columnName) || toSnakeCase(field.getName()).equals(columnName)) {
-                try { return field.get(entity); } catch (Exception e) { return null; }
-            }
-        }
-        return null;
+    private ISluggable findStoredState(ISluggable entity, SessionImplementor session, SlugMappings mappings) {
+        if (session != null) return (ISluggable) EntityStates.lastWrittenState(session, entity);
+        Object id = mappings.idOf(entity);
+        return id == null ? null : jpa().entityManager.find(entity.getClass(), id);
     }
-
-    /**
-     * Converts a camelCase string to snake_case.
-     *
-     * @param str The camelCase string to convert.
-     * @return The converted snake_case string.
-     */
-    private String toSnakeCase(String str) {
-        return str.replaceAll("([a-z])([A-Z])", "$1_$2").toLowerCase();
-    }
-
-    // -------------------------------------------------------------------------
-    // Static helpers — also used by SlugCascadeListener
-    // -------------------------------------------------------------------------
 
     /**
      * Resolves the slug source string from an entity.
      *
-     * <p>Priority:
+     * <p>Priority:</p>
      * <ol>
-     *   <li>Class-level {@code @SlugField(fields = [...])} — joins resolved field values.</li>
-     *   <li>Field-level {@code @SlugField} (no fields) — returns that field's value.</li>
+     *   <li>Class-level {@code @SlugSource(fields = {"f1", "f2"})} — joins resolved property values.</li>
+     *   <li>Property-level {@code @SlugSource} — returns the value of that property.</li>
      * </ol>
      *
      * @param entity The entity from which to resolve the slug source.
-     * @return The resolved slug source string, or {@code null} if not found.
+     * @return The resolved slug source string, or null if not found.
+     * @throws SlugOperationException if a source does not exist, cannot be read, or is declared in contradictory ways.
      */
     public static String findSlugFieldValue(Object entity) {
-        // 1. Class-level @SlugField with named fields
-        SlugField classAnnotation = entity.getClass().getAnnotation(SlugField.class);
-        if (classAnnotation != null && classAnnotation.fields().length > 0) {
-            List<String> parts = new ArrayList<>();
-            for (String path : classAnnotation.fields()) {
-                String value = resolveFieldByPath(entity, path);
-                if (value != null && !value.isBlank()) {
-                    parts.add(value);
-                }
-            }
-            return parts.isEmpty() ? null : String.join(classAnnotation.separator(), parts);
+        return findSlugFieldValue(entity, UnaryOperator.identity());
+    }
+
+    /**
+     * Resolves the slug source string like the public method, but reads every object on the way through a view. A view
+     * that returns the previous state of changed entities yields the previous slug source.
+     *
+     * @param entity The entity from which to resolve the slug source. A lazy proxy is loaded.
+     * @param view   Returns the instance to read instead of the one that it receives.
+     * @return The resolved slug source string, or null if there is none.
+     * @throws SlugOperationException if a source does not exist, cannot be read, or is declared in contradictory ways.
+     */
+    static String findSlugFieldValue(Object entity, UnaryOperator<Object> view) {
+        Object target = withoutProxy(entity);
+        SlugSources sources = SlugSources.of(target.getClass());
+        if (!sources.paths().isEmpty()) {
+            List<String> parts = sources.paths().stream()
+                .map(path -> resolveFieldByPath(target, path, view))
+                .filter(value -> value != null && !value.isBlank())
+                .toList();
+            return parts.isEmpty() ? null : String.join(sources.separator(), parts);
         }
 
-        // 2. Backward compat: field-level @SlugField (search class hierarchy)
-        Class<?> clazz = entity.getClass();
-        while (clazz != null && clazz != Object.class) {
-            for (Field field : clazz.getDeclaredFields()) {
-                if (field.isAnnotationPresent(SlugField.class)) {
-                    field.setAccessible(true);
-                    try {
-                        Object value = field.get(entity);
-                        if (value instanceof String s && !s.isBlank()) return s;
-                    } catch (IllegalAccessException e) {
-                        throw new SlugOperationException("Unable to access @SlugField: " + field.getName(), e);
-                    }
-                }
+        for (Field field : sources.fields()) {
+            field.setAccessible(true);
+            try {
+                String value = toSlugText(field.get(target), field.getName());
+                if (value != null && !value.isBlank()) return value;
+            } catch (IllegalAccessException e) {
+                throw new SlugOperationException("Unable to access slug source: " + field.getName(), e);
             }
-            clazz = clazz.getSuperclass();
         }
         return null;
     }
 
     /**
-     * Resolves a dot-notation field path (e.g. {@code "category.name"}) on an entity
-     * via getter/field reflection.
+     * Generates a unique slug with the generator and the provider of the application.
+     *
+     * @param entity      The entity that is going to have the slug.
+     * @param sourceValue The text to build it from.
+     * @param mappings    The slug mappings of its entity manager.
+     * @return The slug. It is not blank.
+     * @throws SlugOperationException if the generator or the provider returns nothing usable.
+     */
+    static String generateSlug(ISluggable entity, String sourceValue, SlugMappings mappings) {
+        String base = SlugUtil.generate(sourceValue);
+        if (base == null || base.isBlank()) {
+            throw new SlugOperationException("Generated base slug is null or blank for value: " + sourceValue);
+        }
+
+        String slug = SlugRegistry.getSluggableProvider()
+            .generateSlug(entity, base, mappings.constraintFieldsOf(entity));
+        if (slug == null || slug.isBlank()) {
+            throw new SlugOperationException("Generated slug is blank for base: " + base);
+        }
+        return slug;
+    }
+
+    /**
+     * Returns the entity behind a lazy proxy, and loads it if necessary. A proxy has neither the values of the fields
+     * nor the annotations of the entity class.
+     *
+     * @param object An entity, a proxy, or any other object.
+     * @return The entity. Other objects are returned as they are.
+     */
+    private static Object withoutProxy(Object object) {
+        Hibernate.initialize(object);
+        return Hibernate.unproxy(object);
+    }
+
+    /**
+     * Tells whether a slug is what the library generates for a source value: the plain slug, or the slug with one of the
+     * numeric suffixes that make it unique. Everything else was chosen by the application.
+     *
+     * @param slug        The slug to check.
+     * @param sourceValue The source value that it may stem from.
+     * @return True if it does.
+     */
+    static boolean isGeneratedFrom(String slug, String sourceValue) {
+        if (sourceValue == null) return false;
+        String base = SlugUtil.generate(sourceValue);
+        if (base == null || base.isBlank()) return false;
+        if (slug.equals(base)) return true;
+        if (!slug.startsWith(base + "-")) return false;
+        try {
+            int suffix = Integer.parseInt(slug.substring(base.length() + 1));
+            return suffix >= 2 && suffix <= Constants.MAX_SLUG_ATTEMPTS + 1 && slug.equals(base + "-" + suffix);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    /**
+     * Tells whether a slug is what the library generated for the previous state of an entity.
+     *
+     * @param slug   The slug to check.
+     * @param stored The previous state of the entity.
+     * @param view   Returns the previous state of related entities, see {@link #findSlugFieldValue(Object,
+     *               UnaryOperator)}.
+     * @return True if it is. False if the previous source cannot be read: a slug of unknown origin is kept.
+     */
+    static boolean isGeneratedFromPrevious(String slug, Object stored, UnaryOperator<Object> view) {
+        return isGeneratedFrom(slug, findPreviousSource(stored, view));
+    }
+
+    /**
+     * Reads the slug source of the previous state of an entity.
+     *
+     * @param stored The previous state of the entity.
+     * @param view   Returns the previous state of related entities, see {@link #findSlugFieldValue(Object,
+     *               UnaryOperator)}.
+     * @return The source, or null if it is empty or cannot be read. The latter is logged.
+     */
+    static String findPreviousSource(Object stored, UnaryOperator<Object> view) {
+        try {
+            return findSlugFieldValue(stored, view);
+        } catch (SlugOperationException e) {
+            logger.warn("The slug of a " + stored.getClass().getName()
+                + " is kept, because its previous source is unknown", e);
+            return null;
+        }
+    }
+
+    /**
+     * Resolves a dot-notation field path (e.g. {@code "category.name"}) on an entity via getter/field reflection.
      *
      * <ul>
-     *   <li>If a segment (getter or field) does not exist, throws {@link SlugOperationException}.</li>
-     *   <li>If a segment exists but its runtime value is {@code null}, returns {@code null}
-     *       so the caller can skip this path.</li>
+     *   <li>If a segment (getter or field) does not exist on the class, throws {@link SlugOperationException}.</li>
+     *   <li>If a segment exists but its runtime value is {@code null}, returns {@code null} so the caller can skip this
+     *       path.</li>
      * </ul>
      *
      * @param entity The root entity to start traversal from.
      * @param path   Dot-notation path such as {@code "title"} or {@code "category.name"}.
-     * @return The resolved string value, or {@code null} if an intermediate value is {@code null}.
+     * @return The resolved value as text, or {@code null} if an intermediate value is {@code null} at runtime.
      * @throws SlugOperationException if any segment is not found in the class hierarchy.
      */
     public static String resolveFieldByPath(Object entity, String path) {
-        Object current = entity;
-        for (String part : path.split("\\.")) {
-            current = resolveSegment(current, part, path);
-            if (current == null) return null;
-        }
-        return current instanceof String s ? s : null;
+        return resolveFieldByPath(entity, path, UnaryOperator.identity());
     }
 
     /**
-     * Resolves a single path segment on {@code obj}.
+     * Resolves a path like the public method, but reads every object on the way through a view.
      *
-     * <p>Tries the Java-style getter first (safe for Hibernate proxies),
-     * then falls back to direct field access.
-     * Returns {@code null} when the property exists but its value is {@code null} at runtime.
-     * Throws {@link SlugOperationException} when neither a getter nor a field with {@code name} can be found.
-     *
-     * @param obj      The object to resolve the segment on.
-     * @param name     The property name (single segment, no dots).
-     * @param fullPath The full dot-notation path, used only for error messages.
-     * @return The resolved value, or {@code null} if the property value is {@code null} at runtime.
-     * @throws SlugOperationException if the property is not found or cannot be accessed.
+     * @param entity The root entity to start traversal from.
+     * @param path   Dot-notation path such as {@code "title"} or {@code "category.name"}.
+     * @param view   Returns the instance to read instead of the one that it receives.
+     * @return The resolved value as text, or null if there is none on the way.
      */
-    private static Object resolveSegment(Object obj, String name, String fullPath) {
-        String getterName = "get" + Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    private static String resolveFieldByPath(Object entity, String path, UnaryOperator<Object> view) {
+        Object current = entity;
+        for (String part : path.split("\\.", -1)) {
+            Object value = resolveSegment(current, part, path);
+            if (value == null) return null;
+            current = view.apply(value);
+        }
+        return toSlugText(current, path);
+    }
 
-        // Try getter first — triggers lazy-load initialization on Hibernate proxies
+    /**
+     * Converts a slug source value to text: strings, characters, numbers, booleans, enums (by name), UUIDs and
+     * {@code java.time} values.
+     *
+     * @param value The value.
+     * @param path  The path that led to it, for the log.
+     * @return The text, or null for no value. Anything else, such as an entity or a collection, has no usable text form
+     * and is skipped with a warning.
+     */
+    private static String toSlugText(Object value, String path) {
+        if (value == null) return null;
+        if (value instanceof BigDecimal decimal) return decimal.toPlainString();
+        if (value instanceof Enum<?> constant) return constant.name();
+        if (value instanceof CharSequence || value instanceof Character || value instanceof Number
+            || value instanceof Boolean || value instanceof UUID || value instanceof TemporalAccessor) {
+            return value.toString();
+        }
+        logger.warn("Slug source '" + path + "' is ignored: " + value.getClass().getName()
+            + " is not supported as a slug source");
+        return null;
+    }
+
+    /**
+     * Resolves a single path segment. Tries the Java-style getter first, then falls back to direct field access.
+     *
+     * @param source   The object to read from. It can be a lazy proxy.
+     * @param name     The name of the property.
+     * @param fullPath The path that the segment belongs to, for error messages.
+     * @return The value, or null if the property has none.
+     * @throws SlugOperationException if there is neither a getter nor a field of that name, or if reading it fails.
+     */
+    private static Object resolveSegment(Object source, String name, String fullPath) {
+        Object object = withoutProxy(source);
+        String type = object.getClass().getSimpleName();
+        String getterName = "get" + (name.isEmpty() ? "" : Character.toUpperCase(name.charAt(0)) + name.substring(1));
+
+        Method getter;
         try {
-            Method getter = obj.getClass().getMethod(getterName);
-            return getter.invoke(obj);
-        } catch (NoSuchMethodException ignored) {
-            // No getter found, fall through to direct field access
-        } catch (InvocationTargetException e) {
-            String cause = e.getCause() != null ? e.getCause().getMessage() : e.getMessage();
-            throw new SlugOperationException(
-                "@SlugField path '" + fullPath + "': '" + getterName + "' threw on "
-                    + obj.getClass().getSimpleName() + ": " + cause, e);
-        } catch (Exception e) {
-            throw new SlugOperationException(
-                "@SlugField path '" + fullPath + "': error invoking '" + getterName + "' on "
-                    + obj.getClass().getSimpleName() + ": " + e.getMessage(), e);
+            getter = object.getClass().getMethod(getterName);
+        } catch (NoSuchMethodException e) {
+            getter = null;
+        }
+
+        if (getter != null) {
+            try {
+                return getter.invoke(object);
+            } catch (InvocationTargetException e) {
+                throw new SlugOperationException("Slug source path '" + fullPath + "': '" + getterName
+                    + "' threw an exception on " + type + ": " + e.getCause().getMessage(), e);
+            } catch (Exception e) {
+                throw new SlugOperationException("Slug source path '" + fullPath + "': error invoking '" + getterName
+                    + "' on " + type + ": " + e.getMessage(), e);
+            }
         }
 
         // Fall back to direct field access
-        Field field = findFieldInHierarchy(obj.getClass(), name);
+        Field field = findFieldInHierarchy(object.getClass(), name);
         if (field == null) {
             throw new SlugOperationException(
-                "@SlugField path '" + fullPath + "': property '" + name
-                    + "' not found on " + obj.getClass().getSimpleName());
+                "Slug source path '" + fullPath + "': property '" + name + "' not found on " + type);
         }
         field.setAccessible(true);
         try {
-            return field.get(obj);
+            return field.get(object);
         } catch (IllegalAccessException e) {
-            throw new SlugOperationException(
-                "@SlugField path '" + fullPath + "': unable to access '" + name
-                    + "' on " + obj.getClass().getSimpleName() + ": " + e.getMessage(), e);
+            throw new SlugOperationException("Slug source path '" + fullPath + "': unable to access field '" + name
+                + "' on " + type + ": " + e.getMessage(), e);
         }
     }
 
     /**
-     * Finds a field by name, searching up the class hierarchy.
+     * Finds a field with the given name in the class hierarchy of the specified class.
      *
-     * @param clazz The class to start searching from.
-     * @param name  The field name.
-     * @return The {@link Field}, or {@code null} if not found.
+     * @param type The class to start searching from.
+     * @param name The name of the field to find.
+     * @return The {@link Field} if found, or null if not found in the class hierarchy.
      */
-    public static Field findFieldInHierarchy(Class<?> clazz, String name) {
-        Class<?> c = clazz;
-        while (c != null && c != Object.class) {
-            try { return c.getDeclaredField(name); } catch (NoSuchFieldException ignored) { }
-            c = c.getSuperclass();
+    public static Field findFieldInHierarchy(Class<?> type, String name) {
+        for (Class<?> current = type; current != null && current != Object.class; current = current.getSuperclass()) {
+            for (Field field : current.getDeclaredFields()) {
+                if (field.getName().equals(name)) return field;
+            }
         }
         return null;
     }

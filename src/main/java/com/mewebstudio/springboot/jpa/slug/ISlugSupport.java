@@ -1,45 +1,19 @@
 package com.mewebstudio.springboot.jpa.slug;
 
 /**
- * Interface to be implemented by entities that support slugs.
+ * The former interface of entities with a slug. It prescribes the names of the accessors for the identifier and the
+ * slug. Entities that implement it keep working.
  *
- * <p>This interface defines the contract for entities that require a slug field,
- * typically for use in SEO-friendly URLs or human-readable identifiers.</p>
- *
- * <p>Implementing this interface allows the slug generation mechanism
- * (e.g., via {@link ISlugGenerator}) to interact with the entity's
- * identifier and slug field consistently.</p>
- *
- * <p><strong>Usage example:</strong></p>
- * <pre>{@code
- * @Entity
- * public class Article implements ISlugSupport<Long> {
- *     private Long id;
- *     private String title;
- *     private String slug;
- *
- *     @Override
- *     public Long getId() {
- *         return id;
- *     }
- *
- *     @Override
- *     public String getSlug() {
- *         return slug;
- *     }
- *
- *     @Override
- *     public void setSlug(String slug) {
- *         this.slug = slug;
- *     }
- * }
- * }</pre>
+ * <p>To migrate an entity, implement {@link ISluggable} instead, mark the {@code slug} field with {@link Slug}, and
+ * remove {@code @Override} from the accessors.</p>
  *
  * @param <ID> the type of the entity's identifier (e.g., {@code Long}, {@code UUID})
- * @see ISlugGenerator
- * @see EnableSlug
+ * @see ISluggable
+ * @see Slug
+ * @deprecated Deprecated since 0.1.9, replaced by {@link ISluggable} with {@link Slug}; will be removed in 1.0.0
  */
-public interface ISlugSupport<ID> {
+@Deprecated(since = "0.1.9", forRemoval = true)
+public interface ISlugSupport<ID> extends ISluggable {
     /**
      * Returns the unique identifier of the entity.
      *
