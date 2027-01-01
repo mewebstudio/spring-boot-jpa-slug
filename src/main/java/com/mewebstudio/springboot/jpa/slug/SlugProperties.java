@@ -1,9 +1,11 @@
 package com.mewebstudio.springboot.jpa.slug;
 
 import org.hibernate.mapping.Collection;
+import org.hibernate.mapping.Column;
 import org.hibernate.mapping.Component;
 import org.hibernate.mapping.PersistentClass;
 import org.hibernate.mapping.Property;
+import org.hibernate.mapping.Selectable;
 import org.hibernate.mapping.Value;
 
 import java.beans.Introspector;
@@ -79,9 +81,21 @@ final class SlugProperties {
      */
     private static Property columnProperty(List<Property> properties, String name) {
         return properties.stream()
-            .filter(it -> it.getName().equals(name) && it.getColumns().size() == 1)
+            .filter(it -> it.getName().equals(name) && singleColumn(it) != null)
             .findFirst()
             .orElse(null);
+    }
+
+    /**
+     * Finds the column of a property. Something that the database computes with a formula is not a column. This is the
+     * only safe way to ask: {@code Property.getColumns()} fails if there is a formula.
+     *
+     * @param property A property of an entity.
+     * @return The column, or null if there is none, or more than one.
+     */
+    static Column singleColumn(Property property) {
+        List<Selectable> selectables = property.getSelectables();
+        return selectables.size() == 1 && selectables.get(0) instanceof Column column ? column : null;
     }
 
     /**

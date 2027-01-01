@@ -27,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Predicate;
 
 /**
@@ -111,7 +112,7 @@ public class SlugAutoConfiguration {
     /**
      * Appends a numeric suffix to the base slug until no other entity has it.
      */
-    private final class UniqueSlugProvider implements ISluggableProvider, LegacySlugSupport.UnmanagedSlugs {
+    private final class UniqueSlugProvider implements LegacySlugSupport.FormerDefaultProvider, LegacySlugSupport.UnmanagedSlugs {
         /**
          * Creates the provider of this configuration.
          */
@@ -132,8 +133,44 @@ public class SlugAutoConfiguration {
          */
         @Override
         public String generateSlug(ISluggable entity, String slug, Map<String, Object> compositeConstraintFields) {
-            List<Map<String, Object>> groups = mappings().groupsOf(entity);
-            return firstFree(slug, groups.isEmpty() ? candidate -> false : candidate -> isTaken(entity, candidate, groups));
+            List<ConstraintGroup> groups = mappings().groupsOf(entity);
+            return firstFree(slug, takenWithin(entity, groups));
+        }
+
+        /**
+         * Returns the first candidate that is also free among the rows with certain values.
+         *
+         * @param entity The entity.
+         * @param slug   The base slug.
+         * @param fields The values. The rows are not checked a second time if a unique constraint covers them already.
+         * @return The slug.
+         * @throws SlugOperationException in the same cases as {@link #generateSlug}.
+         */
+        @Override
+        public String generateSlugWithin(ISluggable entity, String slug, Map<String, Object> fields) {
+            SlugMapping mapping = mappings().find(entity.getClass());
+            if (mapping == null) return generateSlug(entity, slug, fields);
+            Map<String, Object> given = new LinkedHashMap<>(fields);
+            given.values().removeIf(Objects::isNull);
+            Map<String, Object> conditions = conditionsOf(mapping, given);
+            List<ConstraintGroup> groups = mappings().groupsOf(entity);
+            boolean isCovered = groups.stream()
+                .anyMatch(group -> conditions.entrySet().containsAll(group.values().entrySet()));
+            Predicate<String> isTaken = takenWithin(entity, groups);
+            return firstFree(slug, isCovered
+                ? isTaken
+                : isTaken.or(candidate -> !isFreeWithin(entity, candidate, conditions)));
+        }
+
+        /**
+         * Builds the check for the unique constraints of an entity.
+         *
+         * @param entity The entity that is going to have the slug.
+         * @param groups The unique constraints to satisfy. Without any, there is nothing to compare a slug with.
+         * @return Tells whether a candidate is in use.
+         */
+        private Predicate<String> takenWithin(ISluggable entity, List<ConstraintGroup> groups) {
+            return groups.isEmpty() ? candidate -> false : candidate -> isTaken(entity, candidate, groups);
         }
 
         /**
@@ -188,13 +225,28 @@ public class SlugAutoConfiguration {
          * @param groups The unique constraints to satisfy, see {@link SlugMappings#groupsOf}.
          * @return True if another entity has the slug within at least one of the constraints.
          */
-        private boolean isTaken(ISluggable entity, String slug, List<Map<String, Object>> groups) {
+        private boolean isTaken(ISluggable entity, String slug, List<ConstraintGroup> groups) {
             SlugTransaction transaction = SlugTransaction.current();
             if (transaction != null && transaction.isReserved(entity, slug, groups, mappings())) return true;
             SlugMapping mapping = mappings().of(entity.getClass());
             Object id = mappings().idOf(entity);
-            return groups.stream().anyMatch(group -> mappings().typesWith(mapping, group.keySet()).stream()
-                .anyMatch(type -> isStored(type, slug, id, group)));
+            return groups.stream().map(ConstraintGroup::values)
+                .anyMatch(group -> mappings().typesWith(mapping, group.keySet()).stream()
+                    .anyMatch(type -> isStored(type, slug, id, group, type.hasSubclassTables())));
+        }
+
+        /**
+         * Checks one candidate among the rows with certain values, like the default provider of version 0.1.8.
+         *
+         * @param entity     The entity that is going to have the slug. It never competes with itself.
+         * @param slug       The candidate.
+         * @param conditions The values by column name.
+         * @return True if no other entity with these values has the slug.
+         */
+        private boolean isFreeWithin(ISluggable entity, String slug, Map<String, Object> conditions) {
+            SlugTransaction transaction = SlugTransaction.current();
+            if (transaction != null && transaction.isReservedWithin(entity, slug, conditions, mappings())) return false;
+            return !isStoredAnywhere(mappings().of(entity.getClass()), slug, mappings().idOf(entity), conditions);
         }
     }
 
@@ -217,15 +269,8 @@ public class SlugAutoConfiguration {
         if (slug == null || slug.isBlank()) return false;
 
         SlugMapping mapping = mappings().of(entityClass);
-        Map<String, Object> conditions = new LinkedHashMap<>();
-        if (compositeConstraintFields != null) {
-            compositeConstraintFields.forEach((name, value) -> {
-                String column = mapping.columnOf(name);
-                if (column != null) conditions.put(column, value);
-            });
-        }
-        return mappings().typesWith(mapping, conditions.keySet()).stream()
-            .anyMatch(type -> isStored(type, slug, entityId, conditions));
+        return isStoredAnywhere(mapping, slug, entityId,
+            compositeConstraintFields == null ? Map.of() : conditionsOf(mapping, compositeConstraintFields));
     }
 
     /**
@@ -256,17 +301,50 @@ public class SlugAutoConfiguration {
     }
 
     /**
+     * Finds the columns for some names.
+     *
+     * @param mapping The mapping of the entity type.
+     * @param fields  Values by the name of a column or property.
+     * @return The values by column name, without the ones whose name is not mapped.
+     */
+    private static Map<String, Object> conditionsOf(SlugMapping mapping, Map<String, Object> fields) {
+        Map<String, Object> conditions = new LinkedHashMap<>();
+        fields.forEach((name, value) -> {
+            String column = mapping.columnOf(name);
+            if (column != null) conditions.put(column, value);
+        });
+        return conditions;
+    }
+
+    /**
+     * Queries for another entity with a slug, in the table of an entity type as well as in those of its subclasses.
+     *
+     * @param mapping    The slug mapping of the entity type.
+     * @param slug       The slug to look for.
+     * @param entityId   The identifier of the entity to leave out, or null if it does not have one yet.
+     * @param conditions The values that have to match, by column name.
+     * @return True if there is such an entity.
+     */
+    private boolean isStoredAnywhere(SlugMapping mapping, String slug, Object entityId,
+                                     Map<String, Object> conditions) {
+        return mappings().typesWith(mapping, conditions.keySet()).stream()
+            .anyMatch(type -> isStored(type, slug, entityId, conditions, false));
+    }
+
+    /**
      * Queries for another entity of one type that has a given slug. The case of letters makes no difference. The query
      * does not flush: it runs while Hibernate prepares an entity for its insert or update, and a flush at that point
      * would try to write the incomplete entity.
      *
-     * @param mapping    The slug mapping of the type to query. Subclasses are included.
-     * @param slug       The slug to look for.
-     * @param entityId   The identifier of the entity to leave out, or null if it does not have one yet.
-     * @param conditions The values that have to match, by column name. A null value matches rows without a value.
+     * @param mapping     The slug mapping of the type to query.
+     * @param slug        The slug to look for.
+     * @param entityId    The identifier of the entity to leave out, or null if it does not have one yet.
+     * @param conditions  The values that have to match, by column name. A null value matches rows without a value.
+     * @param isExactType Whether to leave out subclasses.
      * @return True if there is such an entity.
      */
-    private boolean isStored(SlugMapping mapping, String slug, Object entityId, Map<String, Object> conditions) {
+    private boolean isStored(SlugMapping mapping, String slug, Object entityId, Map<String, Object> conditions,
+                             boolean isExactType) {
         CriteriaBuilder cb = entityManager.getCriteriaBuilder();
         CriteriaQuery<Long> query = cb.createQuery(Long.class);
         Root<?> root = query.from(mapping.type());
@@ -275,6 +353,9 @@ public class SlugAutoConfiguration {
         predicates.add(cb.equal(cb.lower(root.get(mapping.property())), slug.toLowerCase(Locale.ROOT)));
         if (entityId != null) {
             predicates.add(cb.notEqual(root.get(mapping.idProperty()), entityId));
+        }
+        if (isExactType) {
+            predicates.add(cb.equal(root.type(), cb.literal(mapping.type())));
         }
         conditions.forEach((column, value) -> {
             Path<Object> path = root.get(mapping.propertyOf(column));
@@ -294,7 +375,8 @@ public class SlugAutoConfiguration {
      * and builds a reverse cascade dependency map in {@link SlugRegistry}.
      *
      * <p>Example: {@code @SlugSource(fields = {"category.title", "title"})} on {@code Article} registers:
-     * {@code Category → CascadeDependency("category", "Article", "title")}</p>
+     * {@code Category → CascadeDependency("category", "Article")}, with {@code title} as the property that
+     * matters.</p>
      */
     private void buildCascadeMap() {
         SlugRegistry.clearCascadeDependents();
@@ -313,9 +395,10 @@ public class SlugAutoConfiguration {
                 // Only register cascade for actual JPA entities, not embedded objects
                 if (attribute instanceof SingularAttribute<?, ?> singular
                     && singular.getType() instanceof EntityType<?> intermediate) {
-                    SlugRegistry.registerCascadeDependent(
+                    SlugRegistry.registerCascadeSource(
                         intermediate.getJavaType(),
-                        new SlugRegistry.CascadeDependency(segments[0], entityType.getName(), segments[1])
+                        new SlugRegistry.CascadeSource(
+                            new SlugRegistry.CascadeDependency(segments[0], entityType.getName()), segments[1])
                     );
                 }
             }
@@ -342,6 +425,10 @@ public class SlugAutoConfiguration {
             registry.appendListeners(EventType.FLUSH, listener);
             registry.appendListeners(EventType.AUTO_FLUSH, listener);
         }
+        SlugSessionListener sessionListener = new SlugSessionListener();
+        registry.appendListeners(EventType.PERSIST, sessionListener);
+        registry.appendListeners(EventType.MERGE, sessionListener);
+        registry.appendListeners(EventType.AUTO_FLUSH, sessionListener);
         // After the cascade listener, which still needs the reservation to tell where a slug comes from
         SlugWriteListener writeListener = new SlugWriteListener(mappings());
         registry.appendListeners(EventType.POST_INSERT, writeListener);

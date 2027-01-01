@@ -19,6 +19,7 @@ import jakarta.persistence.ManyToOne;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import org.hibernate.annotations.Formula;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -293,6 +294,36 @@ class SlugAnnotationIT extends SlugIntegrationTest {
         assertThat(seen).containsExactly("SPRING", "SUMMER", "SPRING");
         assertThat(slugConfiguration.slugExists(Coupon.class, "goodbye-world", "SPRING")).isFalse();
         assertThat(slugConfiguration.slugExists(Coupon.class, "goodbye-world", "SUMMER")).isTrue();
+    }
+
+    @Test
+    @DisplayName("supports a composite identifier with a part called id")
+    void supportsACompositeIdentifierWithAPartCalledId() {
+        List<TenantKey> keys = List.of(new TenantKey("a", 1), new TenantKey("b", 1));
+        persist(new Invitation("a", 1, "Hello World"));
+        persist(new Invitation("b", 1, "Hello World"));
+
+        keys.forEach(key -> update(Invitation.class, key, it -> it.setTitle("Goodbye World")));
+
+        assertThat(keys.stream().map(key -> stored(Invitation.class, key).getPermalink()))
+            .containsExactly("goodbye-world", "goodbye-world-2");
+        assertThat(keys.stream().map(key -> slugConfiguration.slugExists(Invitation.class, "goodbye-world", key)))
+            .containsExactly(false, true);
+    }
+
+    @Test
+    @DisplayName("builds a slug from a value that the database computes")
+    void buildsASlugFromAValueThatTheDatabaseComputes() {
+        persist(new Parcel("p-1", "Books", 20));
+        assertThat(stored(Parcel.class, "p-1").getPermalink())
+            .describedAs("nothing is computed before the insert")
+            .isEqualTo("books");
+
+        update(Parcel.class, "p-1", it -> it.setPermalink(null));
+        assertThat(stored(Parcel.class, "p-1").getPermalink()).isEqualTo("books-large");
+
+        update(Parcel.class, "p-1", it -> it.setTitle("Tools"));
+        assertThat(stored(Parcel.class, "p-1").getPermalink()).isEqualTo("tools-large");
     }
 
     @Test
@@ -1350,6 +1381,214 @@ class SlugAnnotationIT extends SlugIntegrationTest {
          */
         public String getTitle() {
             return title;
+        }
+
+        /**
+         * Changes the title.
+         *
+         * @param title The new value.
+         */
+        public void setTitle(String title) {
+            this.title = title;
+        }
+
+        /**
+         * Reads the permalink.
+         *
+         * @return The permalink.
+         */
+        public String getPermalink() {
+            return permalink;
+        }
+
+        /**
+         * Changes the permalink.
+         *
+         * @param permalink The new value.
+         */
+        public void setPermalink(String permalink) {
+            this.permalink = permalink;
+        }
+    }
+
+    /**
+     * A composite identifier with a part that is called "id".
+     */
+    public static class TenantKey implements Serializable {
+        /**
+         * The first part.
+         */
+        private String tenant;
+
+        /**
+         * The second part. It does not identify anything on its own.
+         */
+        private long id;
+
+        /**
+         * For Hibernate.
+         */
+        protected TenantKey() {
+        }
+
+        /**
+         * Creates an identifier.
+         *
+         * @param tenant The first part.
+         * @param id     The second part.
+         */
+        public TenantKey(String tenant, long id) {
+            this.tenant = tenant;
+            this.id = id;
+        }
+
+        /**
+         * Compares both parts.
+         *
+         * @param other The object to compare with.
+         * @return True if it is an identifier with the same parts.
+         */
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof TenantKey key && id == key.id && Objects.equals(tenant, key.tenant);
+        }
+
+        /**
+         * Combines both parts.
+         *
+         * @return The hash code.
+         */
+        @Override
+        public int hashCode() {
+            return Objects.hash(tenant, id);
+        }
+    }
+
+    /**
+     * One part of the composite identifier is called "id".
+     */
+    @Entity(name = "Invitation")
+    @Table(name = "invitations")
+    @IdClass(TenantKey.class)
+    @EntityListeners(SlugListener.class)
+    public static class Invitation implements ISluggable {
+        /**
+         * The first part of the identifier.
+         */
+        @Id
+        private String tenant;
+
+        /**
+         * The second part of the identifier.
+         */
+        @Id
+        private long id;
+
+        /**
+         * The source of the slug.
+         */
+        @SlugSource
+        private String title;
+
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(unique = true, nullable = false)
+        private String permalink;
+
+        /**
+         * For Hibernate.
+         */
+        protected Invitation() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param tenant The first part of the identifier.
+         * @param id     The second part of the identifier.
+         * @param title  The source of the slug.
+         */
+        public Invitation(String tenant, long id, String title) {
+            this.tenant = tenant;
+            this.id = id;
+            this.title = title;
+        }
+
+        /**
+         * Changes the title.
+         *
+         * @param title The new value.
+         */
+        public void setTitle(String title) {
+            this.title = title;
+        }
+
+        /**
+         * Reads the permalink.
+         *
+         * @return The permalink.
+         */
+        public String getPermalink() {
+            return permalink;
+        }
+    }
+
+    /**
+     * Built from a value that the database computes.
+     */
+    @Entity(name = "Parcel")
+    @Table(name = "parcels")
+    @EntityListeners(SlugListener.class)
+    @SlugSource(fields = {"title", "size"})
+    public static class Parcel implements ISluggable {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * The first part of the slug.
+         */
+        private String title;
+
+        /**
+         * Decides about the size.
+         */
+        private int weight;
+
+        /**
+         * The second part of the slug. Hibernate reads it together with the entity.
+         */
+        @Formula("case when weight > 10 then 'large' else 'small' end")
+        private String size;
+
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(unique = true, nullable = false)
+        private String permalink;
+
+        /**
+         * For Hibernate.
+         */
+        protected Parcel() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param id     Assigned by the application.
+         * @param title  The first part of the slug.
+         * @param weight Decides about the size.
+         */
+        public Parcel(String id, String title, int weight) {
+            this.id = id;
+            this.title = title;
+            this.weight = weight;
         }
 
         /**

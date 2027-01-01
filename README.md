@@ -290,7 +290,8 @@ public class Page implements ISluggable {
 
 Everything in this document that is said about the slug applies to the marked property.
 
-- The property has to be a persistent `String` with a column of its own. It cannot be the identifier, and it cannot be in an embedded object.
+- The property has to be a persistent `String` with a column of its own, not a `@Formula`. It cannot be the identifier, and it cannot be in an embedded object.
+- Hibernate has to write the column. `insertable = false` together with `updatable = false` is rejected.
 - With property access, mark the getter or the field: both work.
 - The property can be declared in a parent entity or a mapped superclass. An entity can have only one, superclasses included.
 - An abstract entity can leave the property and the listener to its subclasses.
@@ -328,13 +329,13 @@ public class ProductTranslation implements ISluggable {
 }
 ```
 
-Each constraint is checked on its own: with `(locale, slug)` and `(tenant, slug)`, a slug has to be free in the locale and free for the tenant. A constraint column that is mapped by an association instead of a plain field is left out of the check (this is logged), so slugs may get a suffix they do not need.
+Each constraint is checked on its own: with `(locale, slug)` and `(tenant, slug)`, a slug has to be free in the locale and free for the tenant. A constraint column that is mapped by an association instead of a plain field is left out of the check (this is logged), so slugs may get a suffix they do not need. Hibernate's type of the other columns decides which values are equal: the amounts 1.0 and 1.00 are.
 
-Entity types that share a slug column share their slugs. This is the case for the subclasses of a single-table or joined hierarchy. Subclasses with a table per class and entities with a common mapped superclass have a column each, and their slugs are independent.
+Entity types that share a slug column share their slugs. This is the case for the subclasses of a single-table or joined hierarchy. With a table per class, each entity has a column of its own, and so does the parent entity. Entities with a common mapped superclass also have a column each. Their slugs are independent.
 
 ### 5. Handling Slug Generation
 
-Slugs are generated when entities are created or updated, and they can be customized using the logic provided in an [`ISluggableProvider`](#isluggableprovider). If a slug is taken, `-2`, `-3`, ... up to `-101` is appended. The check covers the database and the entities that the current Spring transaction has not written yet. A slug that you assign to an entity that is already stored counts from the next flush on. If the check itself fails, the error is thrown to the caller.
+Slugs are generated when entities are created or updated, and they can be customized using the logic provided in an [`ISluggableProvider`](#isluggableprovider). If a slug is taken, `-2`, `-3`, ... up to `-101` is appended. The check covers the database and the entities that the current Spring transaction has not written yet. A slug that you assign to an entity that is already stored counts from the next flush on. If you discard an insert or update with `clear()` or `detach()`, its slug is free again. If the check itself fails, the error is thrown to the caller.
 
 | Situation | Slug |
 |---|---|
@@ -399,6 +400,8 @@ public Listing create(String title) {
 
 With `@SlugSource(fields = {"title", "referenceNumber"})` on the class, `listing.setSlug(null)` has the same effect.
 
+A `@Formula` in the slug source is not known either until Hibernate has read the entity from the database. The slug does not contain its value before you set the slug to `null` for a later update.
+
 ### 6. Cascade Updates (Optional)
 
 With cascade updates, renaming a `Category` also refreshes the slugs of the `Article` entities that are built from its name:
@@ -413,9 +416,9 @@ public class SlugApplication {
 - The refresh runs in the transaction of the update and on its connection, right after Hibernate has flushed the update. Both are committed together. If the refresh fails, for example at a unique constraint, the update fails with it.
 - It reads all dependent entities into the persistence context, locks the rows whose slug has to change until the transaction ends, and reads them again. Mind this for categories with very many articles.
 - Slugs that were assigned by hand, in the same transaction or earlier, or whose origin is unknown, are kept. Their ids are logged at `INFO`.
-- A slug that another transaction has changed in the meantime is kept as well, and its id is logged at `WARN`. Refreshing an entity increments its `@Version`.
-- Rows are always locked in the same order, so concurrent refreshes wait for each other. If a dependent entity is deleted at the same moment, or the database reports a deadlock with locks of your own, the transaction fails with Spring's `ConcurrencyFailureException` and can be repeated.
-- Only the first association of a path is watched. With `@SlugSource(fields = {"category.parent.name"})`, renaming the parent category refreshes nothing.
+- A slug that another transaction has assigned in the meantime is kept as well, even if it looks generated, and its id is logged at `WARN`. Refreshing an entity increments its `@Version`.
+- Rows are always locked in the same order, by entity type and by the columns of the identifier, so concurrent refreshes wait for each other. If a dependent entity is deleted at the same moment, or the database reports a deadlock with locks of your own, the transaction fails with Spring's `ConcurrencyFailureException` and can be repeated.
+- Only the first association of a path is watched. With `@SlugSource(fields = {"category.parent.name"})`, renaming the parent category refreshes nothing. A `@Formula` of the related entity is not followed either: Hibernate does not compute it again after an update.
 - The update has to go through Hibernate in a Spring-managed transaction. Bulk JPQL and SQL updates are not seen. An `EntityManager` that you create yourself is not supported; this is logged at `WARN`.
 
 ## 📘 API Overview
@@ -506,7 +509,7 @@ public class SlugRegistry {
 }
 ```
 
-`CascadeDependency` describes one dependency: the association (`fieldName`) of the dependent entity (`entityName`), and the property of the related entity that the slug is built from (`sourceProperty`). `@EnableSlug(cascade = true)` registers them for you.
+`CascadeDependency` describes one dependency: the association (`fieldName`) of the dependent entity (`entityName`). `@EnableSlug(cascade = true)` registers them for you, and then refreshes slugs only if the property that they are built from has changed. For a dependency that you register yourself, every update of the related entity counts.
 
 ### `ISluggableProvider`
 
@@ -522,7 +525,7 @@ public interface ISluggableProvider {
 }
 ```
 
-`entity` is the entity itself. `compositeConstraintFields` has the values of the other columns in its unique constraints. A provider can pass on to the default one:
+`entity` is the entity itself. `compositeConstraintFields` has the values of the other columns in its unique constraints; the default provider does not use it, because it reads each constraint from the mapping. A provider can pass on to the default one:
 
 ```java
 import com.mewebstudio.springboot.jpa.slug.ISluggable;
@@ -638,6 +641,10 @@ mvn verify -Dgpg.skip -Pspring-boot-3  # Spring Boot 3.5
 - The library works with one `EntityManagerFactory`: the only one, the primary one, or else the one with the bean name `entityManagerFactory`. If there is none of these, start-up fails with a message that says so.
 - Hibernate has to create its entity listeners through Spring. Spring Boot sets this up unless you turn it off.
 - Entities that an `EntityManager` of your own persists outside a Spring transaction are compared with the database only, not with each other.
+- Savepoints: rolling back to one does not change what Hibernate has in memory. After that, call `EntityManager.clear()`, which also frees the slugs of the discarded entities. Otherwise, Hibernate still inserts entities that were persisted after the savepoint and not flushed, so they keep their slugs.
+- An entity whose insert was discarded gets a new slug if necessary when you `persist` it again. With `merge`, its slug counts as assigned by the application.
+- A slug that was generated before a query, and replaced before Hibernate wrote it, is not available to other entities until the end of the transaction. They get a suffix.
+- The other columns of a unique constraint are compared as the entities have them. If the database rounds or truncates values, two of them can become equal only there, and the insert fails at the constraint.
 
 ---
 
@@ -656,13 +663,13 @@ mvn verify -Dgpg.skip -Pspring-boot-3  # Spring Boot 3.5
 - Entities that never got a slug because something is missing still start, and still get none. A warning at start-up names them and says what to add before 1.0.0.
 - `spring-boot-starter-data-jpa` is no longer a transitive dependency (it was an open version range). Declare it in your application.
 - Slugs assigned by the application are kept, on insert as well as when the source changes later. The exception is a slug that looks exactly like a generated one, see [Handling Slug Generation](#5-handling-slug-generation).
+- A slug from a provider that changes the base slug or uses its own suffix scheme counts as assigned by hand, so it is kept when the source changes. Set it to `null` to have it generated again.
 - Cascade updates are off unless you set `@EnableSlug(cascade = true)`. They had no effect in 0.1.8, because the refresh ran in a transaction that had already completed.
 - Errors of the uniqueness check are thrown instead of being treated as "slug is free".
 - Numbers, enums, UUIDs and other simple values in the slug source become part of the slug. They used to be dropped.
 - A custom generator is applied once per slug. It used to be applied twice, which doubled a prefix, for example. Slugs stored that way count as assigned by hand.
-- Entity types that share a slug column share their slugs, see [Composite Unique Constraints](#4-using-composite-unique-constraints-optional). Constraints on columns that the naming strategy or a `@Column` names differently are now found.
-- `SlugListener` is final and has no no-argument constructor and no `EntityManager` accessors any more; its only constructor takes an `ObjectProvider<EntityManagerFactory>`. `SlugAutoConfiguration` takes the `ApplicationContext` and an `ObjectProvider<EntityManagerFactory>` (it took only the `ApplicationContext` in 0.1.8), and takes the factory as the [limitations](#limitations) describe. `SlugCascadeListener` takes only the `EntityManager`. This matters only if you create or extend them yourself.
-- `SlugRegistry.CascadeDependency` has a third component, `sourceProperty`; the two-argument constructor remains.
+- Entity types that share a slug column share their slugs, see [Composite Unique Constraints](#4-using-composite-unique-constraints-optional). With a table per class, a parent entity no longer gets a suffix because of the slugs of its subclasses. Constraints on columns that the naming strategy or a `@Column` names differently are now found.
+- `SlugListener` is final and has no no-argument constructor any more; its only constructor takes an `ObjectProvider<EntityManagerFactory>`. `SlugAutoConfiguration` takes the `ApplicationContext` and an `ObjectProvider<EntityManagerFactory>` (it took only the `ApplicationContext` in 0.1.8), and takes the factory as the [limitations](#limitations) describe. `SlugCascadeListener` takes only the `EntityManager`. Everything else that was public or protected is still there, also for compiled code. This matters only if you create or extend them yourself.
 
 **Fixes**
 
@@ -685,6 +692,7 @@ Everything here still works in 0.1.9, with a warning from the compiler. An entit
 | `ISlugSupport` without `SlugListener`, or with `hibernate.jpa_callbacks.enabled=false` | No slug is generated. Slugs that you set are kept. |
 | `@SlugField` without `ISlugSupport` or `ISluggable` | No slug is generated. |
 | `ISlugSupport` with a `slug` that is not persistent itself | Slugs are generated, but not checked for uniqueness. |
+| `ISlugSupport` with a `slug` that is mapped with `insertable = false` and `updatable = false` | Slugs are generated, but not stored. |
 
 | Deprecated | Migration |
 |---|---|

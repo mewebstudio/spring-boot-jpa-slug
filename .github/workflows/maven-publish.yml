@@ -15,6 +15,19 @@ jobs:
     - name: Test on Spring Boot 3
       run: mvn clean verify -Pspring-boot-3 -Dgpg.skip
 
+    # The step above compiles the library for Spring Boot 3. The release is compiled for Spring Boot 4, so this step runs
+    # those classes with the tests on Spring Boot 3. The last Maven call names goals instead of a phase: Maven runs
+    # nothing else then, and compiles nothing. The final comparison fails if a class was replaced all the same.
+    - name: Test the classes of the release on Spring Boot 3
+      run: |
+        mvn clean compile
+        cp -R target/classes "$RUNNER_TEMP/release-classes"
+        mvn clean test-compile -Pspring-boot-3
+        rm -rf target/classes
+        cp -R "$RUNNER_TEMP/release-classes" target/classes
+        mvn surefire:test failsafe:integration-test failsafe:verify -Pspring-boot-3
+        diff -r "$RUNNER_TEMP/release-classes" target/classes
+
     - name: Import GPG key
       run: |
         echo "$GPG_PRIVATE_KEY" | base64 --decode | gpg --batch --yes --import

@@ -7,7 +7,9 @@ import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.mapping.PersistentClass;
 import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
 import org.hibernate.persister.entity.EntityPersister;
+import org.hibernate.type.Type;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -194,21 +196,36 @@ final class SlugMappings {
      * any of them. Without a composite constraint the slug has to be unique in its column.
      *
      * @param entity An entity with a slug, not a proxy.
-     * @return One group per constraint. It maps the other columns of the constraint to the values of the entity; an
-     * empty group means that the slug has to be unique on its own. No group at all means that the slug is not mapped to
-     * a column, so there is nothing to compare it with.
+     * @return One group per constraint. No group at all means that the slug is not mapped to a column, so there is
+     * nothing to compare it with.
      */
-    List<Map<String, Object>> groupsOf(ISluggable entity) {
+    List<ConstraintGroup> groupsOf(ISluggable entity) {
         SlugMapping mapping = find(entity.getClass());
         if (mapping == null) return List.of();
+        return mapping.constraints().stream().map(columns -> groupOf(entity, columns)).toList();
+    }
+
+    /**
+     * Reads some columns of an entity.
+     *
+     * @param entity  An entity with a slug, not a proxy.
+     * @param columns The names of columns in the table of the slug.
+     * @return The current values. Columns that no plain property of the entity is mapped to are missing.
+     */
+    ConstraintGroup groupOf(ISluggable entity, Set<String> columns) {
+        SlugMapping mapping = of(entity.getClass());
         EntityPersister persister = persisterOf(entity);
-        return mapping.constraints().stream().map(columns -> {
-            Map<String, Object> group = new LinkedHashMap<>();
-            for (String column : columns) {
-                group.put(column, persister.getPropertyValue(entity, mapping.propertyOf(column)));
+        Map<String, Object> values = new LinkedHashMap<>();
+        Map<String, Type> types = new LinkedHashMap<>();
+        for (String column : columns) {
+            String property = mapping.propertyOf(column);
+            if (property != null) {
+                values.put(column, persister.getPropertyValue(entity, property));
+                types.put(column, persister.getPropertyTypes()[
+                    Arrays.asList(persister.getPropertyNames()).indexOf(property)]);
             }
-            return group;
-        }).toList();
+        }
+        return new ConstraintGroup(values, types);
     }
 
     /**
@@ -220,8 +237,8 @@ final class SlugMappings {
      */
     Map<String, Object> constraintFieldsOf(ISluggable entity) {
         Map<String, Object> fields = new LinkedHashMap<>();
-        for (Map<String, Object> group : groupsOf(entity)) {
-            group.forEach((column, value) -> {
+        for (ConstraintGroup group : groupsOf(entity)) {
+            group.values().forEach((column, value) -> {
                 if (value != null) fields.put(column, value);
             });
         }

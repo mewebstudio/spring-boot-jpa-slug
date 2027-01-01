@@ -97,13 +97,43 @@ final class SlugRequirements {
             throw new SlugOperationException(type.getName()
                 + " implements ISluggable, but has no property for the slug: mark one with @Slug");
         }
+        boolean isReadOnly = slugProperty != null && isReadOnly(slugProperty);
+        if (isReadOnly && !isFormer) {
+            throw new SlugOperationException(neverStored(type, slugProperty) + ". Remove one of the two");
+        }
         boolean hasListener = checkListener(entity, isFormer, callbacksEnabled);
+        if (isReadOnly && hasListener) {
+            logger.warn(neverStored(type, slugProperty) + ". As in 0.1.8, slugs are generated for it, but exist only "
+                + "in memory. 1.0.0 will reject it: remove one of the two");
+        }
         if (slugProperty == null && hasListener && !sources.isEmpty()) {
             logger.warn(type.getName() + " implements the deprecated ISlugSupport, but its slug is not a persistent "
                 + "property with a column of its own. As in 0.1.8, its slugs are generated without checking that they "
                 + "are unique. 1.0.0 will reject it: implement ISluggable and mark the persistent property with @Slug");
         }
         return hasListener;
+    }
+
+    /**
+     * Tells whether Hibernate writes a property neither on insert nor on update.
+     *
+     * @param property A property of an entity.
+     * @return True if it only reads it.
+     */
+    private static boolean isReadOnly(Property property) {
+        return !property.isInsertable() && !property.getValue().hasAnyUpdatableColumns();
+    }
+
+    /**
+     * Describes a slug that Hibernate only reads.
+     *
+     * @param type         The entity class.
+     * @param slugProperty Its property for the slug.
+     * @return The first sentence of the message, without the full stop.
+     */
+    private static String neverStored(Class<?> type, Property slugProperty) {
+        return "The slug of " + type.getName() + " would never be stored: its property '" + slugProperty.getName()
+            + "' is mapped with insertable = false and updatable = false";
     }
 
     /**

@@ -6,15 +6,18 @@ import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Author;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Book;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Car;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Category;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Contract;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Edition;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.EditionFormat;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Essay;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Guide;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Invoice;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Leaflet;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Lease;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Letter;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Listing;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Magazine;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.NotifyingPost;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Page;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Painting;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Photo;
@@ -22,6 +25,7 @@ import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Post;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Sculpture;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugTestApplication;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Tariff;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Slugged;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Ticket;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Translation;
@@ -41,6 +45,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.math.BigDecimal;
+import java.sql.Connection;
+import java.sql.Savepoint;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -73,6 +80,19 @@ class SlugLibraryIT extends SlugIntegrationTest {
     ) {
         super(entityManagerFactory, jdbc);
         this.slugConfiguration = slugConfiguration;
+    }
+
+    /**
+     * Sets a savepoint, runs some code, and rolls the database back to the savepoint. The persistence context does not
+     * notice that.
+     *
+     * @param block The code.
+     */
+    private void undoing(Runnable block) {
+        Session session = entityManager.unwrap(Session.class);
+        Savepoint savepoint = session.doReturningWork(Connection::setSavepoint);
+        block.run();
+        session.doWork(connection -> connection.rollback(savepoint));
     }
 
     @Test
@@ -236,6 +256,22 @@ class SlugLibraryIT extends SlugIntegrationTest {
         });
 
         assertThat(storedSlug(post)).isEqualTo("second");
+    }
+
+    @Test
+    @DisplayName("keeps a slug that differs only in case from the one generated before a query without a flush")
+    void keepsASlugThatDiffersOnlyInCase() {
+        Post post = persist(new Post("Hello World"));
+
+        inTransaction(() -> {
+            Post managed = entityManager.find(Post.class, post.getId());
+            managed.setTitle("New Title");
+            entityManager.createQuery("select count(c) from Category c").getSingleResult();
+            assertThat(managed.getSlug()).isEqualTo("new-title");
+            managed.setSlug("NEW-TITLE");
+        });
+
+        assertThat(storedSlug(post)).isEqualTo("NEW-TITLE");
     }
 
     @Test
@@ -479,6 +515,222 @@ class SlugLibraryIT extends SlugIntegrationTest {
     }
 
     @Test
+    @DisplayName("forgets the slug of an insert that was discarded")
+    void forgetsTheSlugOfAnInsertThatWasDiscarded() {
+        AssignedPost discarded = new AssignedPost("a-1", "Hello World");
+        AssignedPost second = new AssignedPost("a-2", "Hello World");
+
+        inTransaction(() -> {
+            entityManager.persist(discarded);
+            entityManager.clear();
+            entityManager.persist(second);
+        });
+
+        assertThat(discarded.getSlug()).isEqualTo("hello-world");
+        assertThat(storedSlug(second)).isEqualTo("hello-world");
+    }
+
+    @Test
+    @DisplayName("forgets the slug of a merged entity that was discarded")
+    void forgetsTheSlugOfAMergedEntityThatWasDiscarded() {
+        AssignedPost discarded = inTransaction(() -> {
+            AssignedPost merged = entityManager.merge(new AssignedPost("a-1", "Hello World"));
+            entityManager.clear();
+            entityManager.persist(new AssignedPost("a-2", "Hello World"));
+            return merged;
+        });
+
+        assertThat(discarded.getSlug()).isEqualTo("hello-world");
+        assertThat(storedSlug(new AssignedPost("a-2"))).isEqualTo("hello-world");
+    }
+
+    @Test
+    @DisplayName("forgets the slug of an update that was discarded")
+    void forgetsTheSlugOfAnUpdateThatWasDiscarded() {
+        AssignedPost post = persist(new AssignedPost("a-1", "Hello World"));
+
+        AssignedPost discarded = inTransaction(() -> {
+            AssignedPost managed = entityManager.find(AssignedPost.class, post.getId());
+            managed.setTitle("Goodbye World");
+            // Hibernate calls the listener, and then writes nothing
+            entityManager.createQuery("select count(c) from Category c").getSingleResult();
+            entityManager.clear();
+            entityManager.persist(new AssignedPost("a-2", "Goodbye World"));
+            return managed;
+        });
+
+        assertThat(discarded.getSlug()).isEqualTo("goodbye-world");
+        assertThat(Stream.of(post, new AssignedPost("a-2")).map(this::storedSlug))
+            .containsExactly("hello-world", "goodbye-world");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("forgets the slugs of a savepoint that was rolled back")
+    void forgetsTheSlugsOfARolledBackSavepoint(boolean isWritten) {
+        AssignedPost discarded = new AssignedPost("a-1", "Hello World");
+        AssignedPost second = new AssignedPost("a-2", "Hello World");
+
+        inTransaction(() -> {
+            undoing(() -> {
+                entityManager.persist(discarded);
+                if (isWritten) entityManager.flush();
+            });
+            entityManager.clear();
+            entityManager.persist(second);
+        });
+
+        assertThat(discarded.getSlug()).isEqualTo("hello-world");
+        assertThat(storedSlug(second)).isEqualTo("hello-world");
+    }
+
+    /**
+     * Without a call of {@code clear()}, Hibernate still inserts the entity at the end of the transaction.
+     */
+    @Test
+    @DisplayName("reserves the slug of an insert that is still queued after the rollback to a savepoint")
+    void reservesTheSlugOfAnInsertThatIsStillQueued() {
+        List<AssignedPost> posts = IntStream.range(0, 2)
+            .mapToObj(i -> new AssignedPost("a-" + i, "Hello World"))
+            .toList();
+
+        inTransaction(() -> {
+            undoing(() -> entityManager.persist(posts.get(0)));
+            entityManager.persist(posts.get(1));
+        });
+
+        assertThat(posts.stream().map(this::storedSlug)).containsExactly("hello-world", "hello-world-2");
+    }
+
+    @Test
+    @DisplayName("gives an entity another slug if it is saved again after its own one was taken")
+    void givesAnEntityAnotherSlugIfItIsSavedAgain() {
+        AssignedPost discarded = new AssignedPost("a-1", "Hello World");
+        AssignedPost second = new AssignedPost("a-2", "Hello World");
+
+        inTransaction(() -> {
+            entityManager.persist(discarded);
+            entityManager.clear();
+            entityManager.persist(second);
+            entityManager.persist(discarded);
+        });
+
+        assertThat(Stream.of(discarded, second).map(this::storedSlug))
+            .containsExactly("hello-world-2", "hello-world");
+    }
+
+    @Test
+    @DisplayName("takes the slug of a discarded entity as assigned if the entity is merged")
+    void takesTheSlugOfADiscardedEntityAsAssignedIfMerged() {
+        AssignedPost discarded = new AssignedPost("a-1", "Hello World");
+
+        assertThatThrownBy(() -> inTransaction(() -> {
+            entityManager.persist(discarded);
+            entityManager.clear();
+            entityManager.persist(new AssignedPost("a-2", "Hello World"));
+            entityManager.merge(discarded);
+        })).isInstanceOf(DataIntegrityViolationException.class);
+    }
+
+    @Test
+    @DisplayName("keeps a generated slug reserved that was replaced before it was written")
+    void keepsAGeneratedSlugReservedThatWasReplaced() {
+        AssignedPost post = persist(new AssignedPost("a-1", "Hello World"));
+
+        inTransaction(() -> {
+            AssignedPost managed = entityManager.find(AssignedPost.class, post.getId());
+            managed.setTitle("First");
+            entityManager.createQuery("select count(c) from Category c").getSingleResult();
+            managed.setTitle("Second");
+            entityManager.flush();
+            entityManager.persist(new AssignedPost("a-2", "First"));
+        });
+
+        assertThat(Stream.of(post, new AssignedPost("a-2")).map(this::storedSlug))
+            .containsExactly("second", "first-2");
+    }
+
+    @Test
+    @DisplayName("keeps a slug of the application if the entity is saved again")
+    void keepsASlugOfTheApplicationIfTheEntityIsSavedAgain() {
+        AssignedPost post = new AssignedPost("a-1", "Hello World", "my-slug");
+
+        inTransaction(() -> {
+            entityManager.persist(post);
+            entityManager.clear();
+            entityManager.persist(post);
+        });
+
+        assertThat(storedSlug(post)).isEqualTo("my-slug");
+    }
+
+    @Test
+    @DisplayName("forgets the slug of an insert if its EntityManager is closed")
+    void forgetsTheSlugOfAnInsertIfItsEntityManagerIsClosed() {
+        AssignedPost lost = new AssignedPost("a-1", "Hello World");
+        AssignedPost post = new AssignedPost("a-2", "Hello World");
+
+        inTransaction(() -> {
+            try (EntityManager own = entityManagerFactory.createEntityManager()) {
+                own.persist(lost);
+            }
+            entityManager.persist(post);
+        });
+
+        assertThat(Stream.of(lost, post).map(AssignedPost::getSlug)).containsExactly("hello-world", "hello-world");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("reserves the slug of an entity that saves others in its callback")
+    void reservesTheSlugOfAnEntityThatSavesOthers(boolean isSameEntityManager) {
+        NotifyingPost first = new NotifyingPost("n-0", "Hello World");
+        NotifyingPost second = new NotifyingPost("n-1", "Hello World");
+        NotifyingPost third = new NotifyingPost("n-2", "Hello World");
+
+        try (EntityManager own = entityManagerFactory.createEntityManager()) {
+            EntityManager other = isSameEntityManager ? entityManager : own;
+            first.setBeforeInsert(
+                () -> Stream.of(new NotifyingPost("n-3", "Notice"), second).forEach(other::persist));
+            own.getTransaction().begin();
+            inTransaction(() -> {
+                Stream.of(first, third).forEach(entityManager::persist);
+                assertThat(Stream.of(second, third).map(NotifyingPost::getSlug))
+                    .containsExactly("hello-world-2", "hello-world-3");
+
+                third.setSlug(null);
+                entityManager.clear();
+                entityManager.persist(third);
+            });
+            own.getTransaction().commit();
+        }
+
+        assertThat(Stream.of(first, third).map(NotifyingPost::getSlug))
+            .containsExactly("hello-world", "hello-world");
+    }
+
+    @Test
+    @DisplayName("reserves the slug of an insert that another EntityManager has queued")
+    void reservesTheSlugOfAnInsertThatAnotherEntityManagerHasQueued() {
+        AssignedPost first = new AssignedPost("a-1", "Hello World");
+        AssignedPost second = new AssignedPost("a-2", "Hello World");
+
+        try (EntityManager own = entityManagerFactory.createEntityManager()) {
+            own.getTransaction().begin();
+            inTransaction(() -> {
+                own.persist(first);
+                entityManager.persist(second);
+                entityManager.clear();
+                entityManager.persist(second);
+            });
+            own.getTransaction().commit();
+        }
+
+        assertThat(Stream.of(first, second).map(this::storedSlug))
+            .containsExactly("hello-world", "hello-world-2");
+    }
+
+    @Test
     @DisplayName("reserves the slug of a queued insert even if the entity changes afterwards")
     void reservesTheSlugOfAQueuedInsert() {
         AssignedPost first = new AssignedPost("a-1", "Hello World");
@@ -587,6 +839,40 @@ class SlugLibraryIT extends SlugIntegrationTest {
         assertThat(slugsOf(oneTransaction, new Invoice("d-1", "Hello World"), new Letter("d-2", "Hello World")))
             .containsExactly("hello-world", "hello-world");
         assertThat(storedSlug(persist(new Letter("d-3", "Hello World")))).isEqualTo("hello-world-2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("keeps slugs of a parent entity and its subclass with a table per class apart")
+    void keepsSlugsOfAParentEntityAndItsSubclassApart(boolean oneTransaction) {
+        List<String> slugs = slugsOf(oneTransaction,
+            new Contract("c-1", "Parent First"),
+            new Lease("c-2", "Parent First"),
+            new Lease("c-3", "Child First"),
+            new Contract("c-4", "Child First"),
+            new Contract("c-5", "Child First"));
+
+        assertThat(slugs)
+            .containsExactly("parent-first", "parent-first", "child-first", "child-first", "child-first-2");
+    }
+
+    @Test
+    @DisplayName("slugExists looks into the tables of all subclasses")
+    void slugExistsLooksIntoTheTablesOfAllSubclasses() {
+        persist(new Lease("c-1", "Hello World"));
+
+        assertThat(slugConfiguration.slugExists(Contract.class, "hello-world", null)).isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("compares the values of a unique constraint like the database")
+    void comparesTheValuesOfAUniqueConstraintLikeTheDatabase(boolean oneTransaction) {
+        assertThat(slugsOf(oneTransaction,
+            new Tariff("t-0", new BigDecimal("1.0"), "Hello World"),
+            new Tariff("t-1", new BigDecimal("1.00"), "Hello World"),
+            new Tariff("t-2", new BigDecimal("1.5"), "Hello World")))
+            .containsExactly("hello-world", "hello-world-2", "hello-world");
     }
 
     @ParameterizedTest

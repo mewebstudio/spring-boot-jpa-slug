@@ -1,5 +1,6 @@
 package com.mewebstudio.springboot.jpa.slug;
 
+import org.hibernate.engine.spi.SharedSessionContractImplementor;
 import org.hibernate.persister.entity.EntityPersister;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -10,6 +11,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * What the library remembers during one Spring-managed transaction: the slugs that are about to be written, and the
@@ -80,22 +82,74 @@ final class SlugTransaction implements TransactionSynchronization {
 
     /**
      * The values of an entity at the time its slug was reserved. The entity can change until they are written.
-     *
-     * @param holder      The entity. Hibernate keeps it as long as it is still to be written.
-     * @param groups      Its constraint groups, see {@link SlugMappings#groupsOf}.
-     * @param isGenerated Whether the library generated the slug for this insert or update.
      */
-    private record Reservation(WeakReference<ISluggable> holder, List<Map<String, Object>> groups,
-                               boolean isGenerated) {
+    private static final class Reservation {
+        /**
+         * The entity. Hibernate keeps it as long as it is still to be written.
+         */
+        private final WeakReference<ISluggable> holder;
+
+        /**
+         * The slug as the entity has it. For the check of uniqueness, the case of letters makes no difference; it does
+         * for the question of who chose the slug.
+         */
+        private final String slug;
+
+        /**
+         * The constraint groups of the entity, see {@link SlugMappings#groupsOf}.
+         */
+        private final List<ConstraintGroup> groups;
+
+        /**
+         * Whether the library generated the slug for this insert or update.
+         */
+        private final boolean isGenerated;
+
+        /**
+         * The session that is going to write the entity, or null as long as that is unknown.
+         */
+        private SharedSessionContractImplementor session;
+
         /**
          * Records a reservation.
          *
          * @param entity      The entity that is going to have the slug.
+         * @param slug        The slug.
          * @param groups      Its constraint groups.
          * @param isGenerated Whether the library generated the slug for this insert or update.
          */
-        private Reservation(ISluggable entity, List<Map<String, Object>> groups, boolean isGenerated) {
-            this(new WeakReference<>(entity), groups, isGenerated);
+        private Reservation(ISluggable entity, String slug, List<ConstraintGroup> groups, boolean isGenerated) {
+            this.holder = new WeakReference<>(entity);
+            this.slug = slug;
+            this.groups = groups;
+            this.isGenerated = isGenerated;
+        }
+
+        /**
+         * Tells whether the slug can no longer be written, because the application has cleared the persistence context,
+         * or detached the entity from it.
+         *
+         * @return True if it cannot. False if it can, or if the session is unknown.
+         */
+        private boolean isAbandoned() {
+            ISluggable entity = holder.get();
+            if (entity == null) return true;
+            return session != null
+                && !(session.isOpenOrWaitingForAutoClose() && session.getPersistenceContext().isEntryFor(entity));
+        }
+
+        /**
+         * Notes the session that is going to write the entity.
+         *
+         * @param candidate A session.
+         * @return False if it does not manage the entity.
+         */
+        private boolean assignTo(SharedSessionContractImplementor candidate) {
+            ISluggable entity = holder.get();
+            if (entity == null) return true;
+            if (!candidate.getPersistenceContext().isEntryFor(entity)) return false;
+            session = candidate;
+            return true;
         }
 
         /**
@@ -109,19 +163,18 @@ final class SlugTransaction implements TransactionSynchronization {
         }
 
         /**
-         * Tells whether an entity has to do without the reserved slug.
+         * Returns the entity that holds the slug, if it is a rival of another one.
          *
          * @param entity   The entity that wants the slug.
-         * @param wanted   Its constraint groups.
          * @param mappings The slug mappings of its factory.
-         * @return True if another entity holds the slug and shares a constraint group. The same row can be there as two
-         * instances after the persistence context was cleared; it does not compete with itself.
+         * @return The holder, or null if nothing is going to be written, or if it is the same entity. The same row can
+         * be there as two instances after the persistence context was cleared; it does not compete with itself.
          */
-        private boolean blocks(ISluggable entity, List<Map<String, Object>> wanted, SlugMappings mappings) {
+        private ISluggable rivalOf(ISluggable entity, SlugMappings mappings) {
             ISluggable current = holder.get();
-            if (current == null || current == entity || groups.stream().noneMatch(wanted::contains)) return false;
+            if (current == null || current == entity || isAbandoned()) return null;
             Object holderId = mappings.idOf(current);
-            return holderId == null || !holderId.equals(mappings.idOf(entity));
+            return holderId == null || !holderId.equals(mappings.idOf(entity)) ? current : null;
         }
     }
 
@@ -129,6 +182,11 @@ final class SlugTransaction implements TransactionSynchronization {
      * The reserved slugs.
      */
     private final Map<Key, List<Reservation>> reservations = new HashMap<>();
+
+    /**
+     * The reservations whose session is not known yet, see {@link #assignTo}.
+     */
+    private final List<Reservation> unassigned = new ArrayList<>();
 
     /**
      * The writes since the cascade last ran.
@@ -159,8 +217,9 @@ final class SlugTransaction implements TransactionSynchronization {
     /**
      * Remembers the slug that an entity is about to be written with. Queries do not find it until then.
      *
-     * <p>The reservation holds until {@link #release}, whatever happens to the entity in the meantime. It refers to the
-     * entity weakly: Hibernate keeps an entity that is still to be written, any other one never will be.</p>
+     * <p>The reservation holds until {@link #release}, even if the entity gets another slug in the meantime, or until
+     * its session no longer manages the entity. It refers to the entity weakly: Hibernate keeps an entity that is still
+     * to be written, any other one never will be.</p>
      *
      * @param entity      The entity. Nothing happens if it has no slug.
      * @param mappings    The slug mappings of its factory.
@@ -171,8 +230,19 @@ final class SlugTransaction implements TransactionSynchronization {
         if (slug == null) return;
         SlugColumn column = mappings.of(entity.getClass()).column();
         release(entity, column, slug);
-        reservations.computeIfAbsent(Key.of(column, slug), key -> new ArrayList<>())
-            .add(new Reservation(entity, mappings.groupsOf(entity), isGenerated));
+        Reservation reservation = new Reservation(entity, slug, mappings.groupsOf(entity), isGenerated);
+        reservations.computeIfAbsent(Key.of(column, slug), key -> new ArrayList<>()).add(reservation);
+        unassigned.add(reservation);
+    }
+
+    /**
+     * Notes which session is going to write the slugs that have been reserved lately. An entity listener does not learn
+     * that: it is called before a new entity belongs to a session.
+     *
+     * @param session The session that has just accepted new entities, or checked the managed ones for changes.
+     */
+    void assignTo(SharedSessionContractImplementor session) {
+        unassigned.removeIf(it -> it.assignTo(session));
     }
 
     /**
@@ -196,11 +266,41 @@ final class SlugTransaction implements TransactionSynchronization {
      * @param entity The entity with the slug.
      * @param column The column of the slug.
      * @param slug   The slug.
-     * @return True if it did. False for a slug of the application, for no slug, and for one that has been written.
+     * @return True if it did. False for a slug of the application, even if only the case of its letters differs, for no
+     * slug, and for one that has been written.
      */
     boolean isGenerated(ISluggable entity, SlugColumn column, String slug) {
-        return slug != null && reservations.getOrDefault(Key.of(column, slug), List.of()).stream()
-            .anyMatch(it -> it.isHeldBy(entity) && it.isGenerated);
+        return generatedReservationOf(entity, column, slug) != null;
+    }
+
+    /**
+     * Tells whether the library generated a slug for an insert or update that the application has discarded since then.
+     * Another entity can have the slug by now.
+     *
+     * @param entity The entity with the slug.
+     * @param column The column of the slug.
+     * @param slug   The slug.
+     * @return True if the slug is no longer of use. False whenever {@link #isGenerated} is.
+     */
+    boolean isDiscarded(ISluggable entity, SlugColumn column, String slug) {
+        Reservation reservation = generatedReservationOf(entity, column, slug);
+        return reservation != null && reservation.isAbandoned();
+    }
+
+    /**
+     * Finds the reservation of a slug that the library generated.
+     *
+     * @param entity The entity with the slug.
+     * @param column The column of the slug.
+     * @param slug   The slug.
+     * @return The reservation, or null if there is none.
+     */
+    private Reservation generatedReservationOf(ISluggable entity, SlugColumn column, String slug) {
+        if (slug == null) return null;
+        return reservations.getOrDefault(Key.of(column, slug), List.of()).stream()
+            .filter(it -> it.isHeldBy(entity) && it.isGenerated && it.slug.equals(slug))
+            .findFirst()
+            .orElse(null);
     }
 
     /**
@@ -212,10 +312,39 @@ final class SlugTransaction implements TransactionSynchronization {
      * @param mappings The slug mappings of its factory.
      * @return True if the slug is taken.
      */
-    boolean isReserved(ISluggable entity, String slug, List<Map<String, Object>> groups, SlugMappings mappings) {
-        Key key = Key.of(mappings.of(entity.getClass()).column(), slug);
-        return reservations.getOrDefault(key, List.of()).stream()
-            .anyMatch(it -> it.blocks(entity, groups, mappings));
+    boolean isReserved(ISluggable entity, String slug, List<ConstraintGroup> groups, SlugMappings mappings) {
+        return reservationsOf(entity, slug, mappings).stream()
+            .anyMatch(reservation -> reservation.groups.stream()
+                .anyMatch(held -> groups.stream().anyMatch(held::matches))
+                && reservation.rivalOf(entity, mappings) != null);
+    }
+
+    /**
+     * Tells whether another entity of this transaction is about to be written with a slug and with certain values.
+     *
+     * @param entity     The entity that wants the slug.
+     * @param slug       The slug.
+     * @param conditions The values by column name. Without any, every other entity with the slug counts.
+     * @param mappings   The slug mappings of its factory.
+     * @return True if the slug is taken.
+     */
+    boolean isReservedWithin(ISluggable entity, String slug, Map<String, Object> conditions, SlugMappings mappings) {
+        return reservationsOf(entity, slug, mappings).stream()
+            .map(it -> it.rivalOf(entity, mappings))
+            .filter(Objects::nonNull)
+            .anyMatch(rival -> mappings.groupOf(rival, conditions.keySet()).contains(conditions));
+    }
+
+    /**
+     * Finds the reservations of a slug in the column of an entity.
+     *
+     * @param entity   The entity.
+     * @param slug     The slug.
+     * @param mappings The slug mappings of its factory.
+     * @return All reservations, including the one of the entity itself.
+     */
+    private List<Reservation> reservationsOf(ISluggable entity, String slug, SlugMappings mappings) {
+        return reservations.getOrDefault(Key.of(mappings.of(entity.getClass()).column(), slug), List.of());
     }
 
     /**

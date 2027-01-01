@@ -17,6 +17,7 @@ import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegratio
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Slugged;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Story;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.VersionedArticle;
+import com.mewebstudio.springboot.jpa.slug.SlugAnnotationIT.TenantKey;
 import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.EmbeddedId;
@@ -43,6 +44,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import java.io.Serializable;
 import java.util.Map;
 import java.util.stream.Collectors;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.BrokenBarrierException;
@@ -124,6 +128,20 @@ class SlugCascadeIT extends SlugIntegrationTest {
      */
     SlugCascadeIT(EntityManagerFactory entityManagerFactory, JdbcTemplate jdbc) {
         super(entityManagerFactory, jdbc);
+    }
+
+    /**
+     * Returns an address of a private network.
+     *
+     * @param host The last part of the address.
+     * @return The address.
+     */
+    private static InetAddress address(int host) {
+        try {
+            return InetAddress.getByAddress(new byte[] {10, 0, 0, (byte) host});
+        } catch (UnknownHostException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /**
@@ -398,6 +416,49 @@ class SlugCascadeIT extends SlugIntegrationTest {
     }
 
     @Test
+    @DisplayName("keeps a slug that another transaction assigned after it was read, even if it looks generated")
+    void keepsAnAssignedSlugEvenIfItLooksGenerated() {
+        Category category = persist(new Category("Tech"));
+        Article article = persist(new Article(category, "News"));
+
+        whileReading(() -> elsewhere(() -> update(Article.class, article.getId(), it -> it.setSlug("tech-news-2"))),
+            () -> rename(category, "Science"));
+
+        assertThat(storedSlug(article)).isEqualTo("tech-news-2");
+    }
+
+    @Test
+    @DisplayName("follows a slug that another transaction generated from a new title after it was read")
+    void followsASlugThatAnotherTransactionGeneratedFromANewTitle() {
+        Category category = persist(new Category("Tech"));
+        Article article = persist(new Article(category, "News"));
+
+        whileReading(() -> elsewhere(() -> update(Article.class, article.getId(), it -> it.setTitle("News 2"))),
+            () -> rename(category, "Science"));
+
+        assertThat(storedSlug(article)).isEqualTo("science-news-2");
+    }
+
+    @Test
+    @DisplayName("follows a missing slug that another transaction generated after it was read")
+    void followsAMissingSlugThatAnotherTransactionGenerated() {
+        Category category = persist(new Category("Tech"));
+        Article article = persist(new Article(category, "News"));
+
+        allowingMissingSlugs(() -> {
+            jdbc.update(ASSIGN_SLUG, null, article.getId());
+
+            inTransaction(() -> {
+                entityManager.find(Article.class, article.getId());
+                elsewhere(() -> update(Article.class, article.getId(), it -> it.setNote("changed")));
+                entityManager.find(Category.class, category.getId()).setName("Science");
+            });
+
+            assertThat(storedSlug(article)).isEqualTo("science-news");
+        });
+    }
+
+    @Test
     @DisplayName("refreshes an entity that another transaction changed elsewhere after it was read")
     void refreshesAnEntityThatWasChangedElsewhereAfterItWasRead() {
         Category category = persist(new Category("Tech"));
@@ -482,6 +543,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
             .flatMap(index -> Stream.of(
                 new LoanedArticle(new ShelfMark(index), category, titles.get(index)),
                 new ShelvedArticle(index, category, titles.get(index)),
+                new TenantArticle("tenant-" + index, category, titles.get(index)),
                 new KeyedArticle("key-" + index, category, titles.get(index))))
             .map(this::persist)
             .toList();
@@ -490,7 +552,7 @@ class SlugCascadeIT extends SlugIntegrationTest {
 
         Map<Class<?>, List<String>> slugs = dependents.stream().collect(Collectors.groupingBy(Object::getClass,
             Collectors.mapping(this::storedSlug, Collectors.toList())));
-        assertThat(slugs).hasSize(3).allSatisfy((type, found) ->
+        assertThat(slugs).hasSize(4).allSatisfy((type, found) ->
             assertThat(found).containsExactly("science-news", "science-sport"));
     }
 
@@ -664,6 +726,27 @@ class SlugCascadeIT extends SlugIntegrationTest {
             .allMatch(Objects::isNull));
 
         assertThat(comparisons.stream().map(this::storedSlug)).containsExactly("science-travel", "travel-science");
+    }
+
+    /**
+     * The slugs get their suffixes in the order in which the rows are locked. Hibernate sorts the parts by name.
+     */
+    @Test
+    @DisplayName("locks rows in the order of the parts of a composite identifier, whatever its text is")
+    void locksRowsInTheOrderOfTheIdentifierParts() {
+        List<SignatureKey> keys = IntStream.range(0, 12)
+            .mapToObj(i -> new SignatureKey(i / 6, new byte[] {(byte) (i / 3 % 2)}, address(i % 3)))
+            .toList();
+        Category category = persist(new Category("Tech"));
+        for (int i = keys.size() - 1; i >= 0; i--) {
+            persist(new SignedArticle(keys.get(i), category));
+        }
+
+        rename(category, "Science");
+
+        assertThat(keys.stream().map(key -> stored(SignedArticle.class, key).getSlug())).containsExactlyElementsOf(
+            Stream.concat(Stream.of("science-news"), IntStream.range(2, 13).mapToObj(i -> "science-news-" + i))
+                .toList());
     }
 
     @Test
@@ -963,6 +1046,176 @@ class SlugCascadeIT extends SlugIntegrationTest {
             this.number = number;
             this.category = category;
             this.title = title;
+        }
+    }
+
+    /**
+     * Built from a related entity that Hibernate loads together with it. One part of the composite identifier is called
+     * "id".
+     */
+    @Entity
+    @Table(name = "tenant_articles")
+    @IdClass(TenantKey.class)
+    @EntityListeners(SlugListener.class)
+    @SlugSource(fields = {"category.name", "title"})
+    public static class TenantArticle extends LinkedArticle {
+        /**
+         * The first part of the identifier.
+         */
+        @Id
+        private String tenant;
+
+        /**
+         * The second part of the identifier.
+         */
+        @Id
+        private long id;
+
+        /**
+         * The related entity that the slug is built from.
+         */
+        @ManyToOne
+        private Category category;
+
+        /**
+         * The second part of the slug.
+         */
+        private String title;
+
+        /**
+         * For Hibernate.
+         */
+        protected TenantArticle() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param tenant   The first part of the identifier. The second part is the same for all tenants.
+         * @param category The related entity that the slug is built from.
+         * @param title    The second part of the slug.
+         */
+        TenantArticle(String tenant, Category category, String title) {
+            this.tenant = tenant;
+            this.id = 1;
+            this.category = category;
+            this.title = title;
+        }
+    }
+
+    /**
+     * A composite identifier that cannot be told from another one by its text, and that is not comparable.
+     */
+    @Embeddable
+    public static class SignatureKey implements Serializable {
+        /**
+         * The first part.
+         */
+        private int number;
+
+        /**
+         * The second part.
+         */
+        private byte[] signature;
+
+        /**
+         * The third part. Hibernate has no order for addresses.
+         */
+        private InetAddress terminal;
+
+        /**
+         * For Hibernate.
+         */
+        protected SignatureKey() {
+        }
+
+        /**
+         * Creates an identifier.
+         *
+         * @param number    The first part.
+         * @param signature The second part.
+         * @param terminal  The third part.
+         */
+        SignatureKey(int number, byte[] signature, InetAddress terminal) {
+            this.number = number;
+            this.signature = signature;
+            this.terminal = terminal;
+        }
+
+        /**
+         * Compares the parts.
+         *
+         * @param other The object to compare with.
+         * @return True if all of them are the same.
+         */
+        @Override
+        public boolean equals(Object other) {
+            return other instanceof SignatureKey key && number == key.number
+                && Arrays.equals(signature, key.signature) && Objects.equals(terminal, key.terminal);
+        }
+
+        /**
+         * Combines the parts.
+         *
+         * @return A number that is the same for equal keys.
+         */
+        @Override
+        public int hashCode() {
+            return Objects.hash(number, Arrays.hashCode(signature), terminal);
+        }
+
+        /**
+         * Says nothing about the parts.
+         *
+         * @return The same text for all keys.
+         */
+        @Override
+        public String toString() {
+            return "SignatureKey";
+        }
+    }
+
+    /**
+     * Built from a related entity, with a {@link SignatureKey}.
+     */
+    @Entity
+    @Table(name = "signed_articles")
+    @EntityListeners(SlugListener.class)
+    @SlugSource(fields = {"category.name", "title"})
+    public static class SignedArticle extends LinkedArticle {
+        /**
+         * The identifier, assigned by the application.
+         */
+        @EmbeddedId
+        private SignatureKey key;
+
+        /**
+         * The related entity that the slug is built from.
+         */
+        @ManyToOne(fetch = FetchType.LAZY)
+        private Category category;
+
+        /**
+         * The second part of the slug.
+         */
+        private String title;
+
+        /**
+         * For Hibernate.
+         */
+        protected SignedArticle() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param key      The identifier.
+         * @param category The related entity that the slug is built from.
+         */
+        SignedArticle(SignatureKey key, Category category) {
+            this.key = key;
+            this.category = category;
+            this.title = "News";
         }
     }
 

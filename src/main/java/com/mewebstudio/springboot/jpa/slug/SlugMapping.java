@@ -9,6 +9,7 @@ import org.hibernate.mapping.Property;
 import org.hibernate.mapping.Table;
 import org.hibernate.mapping.UnionSubclass;
 import org.hibernate.mapping.UniqueKey;
+import org.hibernate.metamodel.mapping.EntityIdentifierMapping;
 import org.hibernate.persister.entity.EntityPersister;
 
 import java.util.ArrayList;
@@ -17,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -29,12 +31,6 @@ final class SlugMapping {
      * Reports constraints that the library cannot take into account.
      */
     private static final Log logger = LogFactory.getLog(SlugMapping.class);
-
-    /**
-     * The identifier property of entities without a single one. Hibernate understands this name for them, because their
-     * identifier consists of several properties.
-     */
-    private static final String ANY_IDENTIFIER = "id";
 
     /**
      * The entity class.
@@ -58,9 +54,14 @@ final class SlugMapping {
     private final String property;
 
     /**
-     * The name of the identifier property.
+     * What queries call the identifier.
      */
     private final String idProperty;
+
+    /**
+     * Whether subclasses have a table of their own that contains everything, and thereby other slugs.
+     */
+    private final boolean hasSubclassTables;
 
     /**
      * The column of the slug.
@@ -89,16 +90,19 @@ final class SlugMapping {
         isManaged = ISluggable.class.isAssignableFrom(type);
         this.hasListener = hasListener;
         property = slugProperty.getName();
+        // For an identifier of several properties, the name that Hibernate reserves for it. It also accepts "id", but
+        // one of the properties can have that name.
         idProperty = entity.getIdentifierProperty() == null
-            ? ANY_IDENTIFIER : entity.getIdentifierProperty().getName();
+            ? EntityIdentifierMapping.ID_ROLE_NAME : entity.getIdentifierProperty().getName();
+        hasSubclassTables = entity.getDirectSubclasses().stream().anyMatch(UnionSubclass.class::isInstance);
 
-        Column slugColumn = slugProperty.getColumns().get(0);
+        Column slugColumn = Objects.requireNonNull(SlugProperties.singleColumn(slugProperty));
         Table table = tableOf(entity, slugProperty);
         column = new SlugColumn(table.getQualifiedTableName().toString(), slugColumn.getName());
         for (Property candidate : entity.getPropertyClosure()) {
-            if (candidate.getValue() instanceof BasicValue && candidate.getColumns().size() == 1
-                && tableOf(entity, candidate) == table) {
-                properties.put(candidate.getColumns().get(0).getName(), candidate.getName());
+            if (candidate.getValue() instanceof BasicValue && tableOf(entity, candidate) == table) {
+                Column column = SlugProperties.singleColumn(candidate);
+                if (column != null) properties.put(column.getName(), candidate.getName());
             }
         }
 
@@ -184,12 +188,22 @@ final class SlugMapping {
     }
 
     /**
-     * Returns the name of the identifier property.
+     * Returns what queries call the identifier.
      *
-     * @return The property name.
+     * @return The name of the identifier property, or Hibernate's own name for an identifier of several properties.
      */
     String idProperty() {
         return idProperty;
+    }
+
+    /**
+     * Tells whether subclasses have a table of their own that contains everything. Queries find them all the same
+     * unless they ask for the exact type.
+     *
+     * @return True with a table per class and at least one subclass.
+     */
+    boolean hasSubclassTables() {
+        return hasSubclassTables;
     }
 
     /**

@@ -5,6 +5,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.stream.Collectors;
 
 /**
  * Registry for managing the global {@link ISluggableProvider} and cascade slug dependencies.
@@ -16,12 +17,10 @@ public class SlugRegistry {
      * <p>For example, if {@code Article} has {@code @SlugSource(fields = {"category.name", "title"})},
      * a {@code CascadeDependency("category", "Article")} is registered under {@code Category.class}.</p>
      *
-     * @param fieldName      The field on the dependent entity referencing the intermediate entity.
-     * @param entityName     The JPQL entity name for the dependent entity.
-     * @param sourceProperty The property of the intermediate entity that the slug is built from. If {@code null},
-     *                       any update of the intermediate entity refreshes the slug.
+     * @param fieldName  The field on the dependent entity referencing the intermediate entity.
+     * @param entityName The JPQL entity name for the dependent entity.
      */
-    public record CascadeDependency(String fieldName, String entityName, String sourceProperty) {
+    public record CascadeDependency(String fieldName, String entityName) {
         /**
          * Validates that {@code fieldName} and {@code entityName} are valid JPA identifiers.
          *
@@ -35,16 +34,17 @@ public class SlugRegistry {
                 throw new IllegalArgumentException("Invalid entity name for slug cascade: " + entityName);
             }
         }
+    }
 
-        /**
-         * Creates a dependency that is refreshed on any update of the intermediate entity.
-         *
-         * @param fieldName  The field on the dependent entity referencing the intermediate entity.
-         * @param entityName The JPQL entity name for the dependent entity.
-         */
-        public CascadeDependency(String fieldName, String entityName) {
-            this(fieldName, entityName, null);
-        }
+    /**
+     * A registered dependency, and what is known about it. Not part of {@link CascadeDependency}: another component
+     * there would change the record that applications are compiled against.
+     *
+     * @param dependency     The dependency.
+     * @param sourceProperty The property of the intermediate entity that the slug is built from. Null means that any
+     *                       update of the intermediate entity can matter.
+     */
+    record CascadeSource(CascadeDependency dependency, String sourceProperty) {
     }
 
     /**
@@ -56,7 +56,7 @@ public class SlugRegistry {
      * Key: intermediate entity class (e.g. {@code Category.class})
      * Value: dependent entities whose slugs reference that intermediate entity
      */
-    private static final Map<Class<?>, List<CascadeDependency>> cascadeDependents = new ConcurrentHashMap<>();
+    private static final Map<Class<?>, List<CascadeSource>> cascadeDependents = new ConcurrentHashMap<>();
 
     /**
      * Private constructor to prevent instantiation of this utility class.
@@ -117,7 +117,7 @@ public class SlugRegistry {
     }
 
     /**
-     * Registers a cascade dependency: when {@code intermediateClass} is updated,
+     * Registers a cascade dependency: when any property of {@code intermediateClass} is updated,
      * the slugs of all dependent entities described by {@code dependency} will be refreshed.
      *
      * @param intermediateClass The intermediate entity class whose updates trigger slug refreshes.
@@ -125,7 +125,17 @@ public class SlugRegistry {
      *                          relationship to the intermediate entity.
      */
     public static void registerCascadeDependent(Class<?> intermediateClass, CascadeDependency dependency) {
-        cascadeDependents.computeIfAbsent(intermediateClass, k -> new ArrayList<>()).add(dependency);
+        registerCascadeSource(intermediateClass, new CascadeSource(dependency, null));
+    }
+
+    /**
+     * Registers a dependency together with the property of the intermediate entity that it is about.
+     *
+     * @param intermediateClass The intermediate entity class whose updates trigger slug refreshes.
+     * @param source            The dependency and its source property.
+     */
+    static void registerCascadeSource(Class<?> intermediateClass, CascadeSource source) {
+        cascadeDependents.computeIfAbsent(intermediateClass, k -> new ArrayList<>()).add(source);
     }
 
     /**
@@ -137,11 +147,21 @@ public class SlugRegistry {
      * it. Returns an empty list if none are registered.
      */
     public static List<CascadeDependency> getCascadeDependents(Class<?> type) {
-        List<CascadeDependency> dependents = new ArrayList<>();
+        return getCascadeSources(type).stream().map(CascadeSource::dependency).collect(Collectors.toList());
+    }
+
+    /**
+     * Returns what {@link #getCascadeDependents} returns, together with what is known about each dependency.
+     *
+     * @param type The intermediate entity class.
+     * @return The dependencies.
+     */
+    static List<CascadeSource> getCascadeSources(Class<?> type) {
+        List<CascadeSource> sources = new ArrayList<>();
         for (Class<?> current = type; current != null; current = current.getSuperclass()) {
-            dependents.addAll(cascadeDependents.getOrDefault(current, Collections.emptyList()));
+            sources.addAll(cascadeDependents.getOrDefault(current, Collections.emptyList()));
         }
-        return dependents;
+        return sources;
     }
 
     /**

@@ -29,6 +29,7 @@ import org.hibernate.event.spi.PostUpdateEventListener;
 import org.hibernate.persister.entity.EntityPersister;
 import org.hibernate.query.criteria.HibernateCriteriaBuilder;
 import org.hibernate.query.criteria.JpaCriteriaUpdate;
+import org.hibernate.type.descriptor.java.JavaType;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -36,7 +37,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -100,11 +100,11 @@ public class SlugCascadeListener
     public void onPostUpdate(PostUpdateEvent event) {
         Object updatedEntity = event.getEntity();
         SlugMapping slugMapping = mappings().find(updatedEntity.getClass());
-        Set<List<String>> seen = new LinkedHashSet<>();
         List<SlugRegistry.CascadeDependency> dependents =
-            SlugRegistry.getCascadeDependents(updatedEntity.getClass()).stream()
+            SlugRegistry.getCascadeSources(updatedEntity.getClass()).stream()
                 .filter(it -> isSourceUpdated(event, it))
-                .filter(it -> seen.add(List.of(it.entityName(), it.fieldName())))
+                .map(SlugRegistry.CascadeSource::dependency)
+                .distinct()
                 .toList();
         if (dependents.isEmpty() && slugMapping == null) return;
 
@@ -234,15 +234,15 @@ public class SlugCascadeListener
      * Tells whether an update touched the property that the dependent slugs are built from. This saves the queries for
      * updates that cannot matter.
      *
-     * @param event      The update.
-     * @param dependency The dependency on the updated entity.
+     * @param event  The update.
+     * @param source The dependency on the updated entity.
      * @return True if the property has changed, or if that is unknown: it is a computed property, or Hibernate did not
      * record the changes.
      */
-    private static boolean isSourceUpdated(PostUpdateEvent event, SlugRegistry.CascadeDependency dependency) {
+    private static boolean isSourceUpdated(PostUpdateEvent event, SlugRegistry.CascadeSource source) {
         int[] dirtyProperties = event.getDirtyProperties();
         if (dirtyProperties == null) return true;
-        int index = Arrays.asList(event.getPersister().getPropertyNames()).indexOf(dependency.sourceProperty());
+        int index = Arrays.asList(event.getPersister().getPropertyNames()).indexOf(source.sourceProperty());
         return index < 0 || Arrays.stream(dirtyProperties).anyMatch(it -> it == index);
     }
 
@@ -260,6 +260,79 @@ public class SlugCascadeListener
 
         List<SlugTransaction.PendingUpdate> updates = transaction.takePendingUpdates();
         if (updates.stream().anyMatch(it -> !it.dependents().isEmpty())) new SlugRefresh(updates, session).run();
+    }
+
+    /**
+     * What was known about a dependent before its row was locked. Another transaction can have changed the row in the
+     * meantime.
+     *
+     * @param dependent The managed entity. It is read again under the lock.
+     * @param slug      Its slug at that time.
+     * @param source    What the slug was built from, or null if that is unknown.
+     */
+    private record Observation(ISluggable dependent, String slug, String source) {
+    }
+
+    /**
+     * The value of a column that belongs to an identifier.
+     *
+     * @param <T>   The class of the value.
+     * @param type  Hibernate's description of the class.
+     * @param value The value.
+     */
+    private record ColumnValue<T>(JavaType<T> type, T value) {
+        /**
+         * Describes a value.
+         *
+         * @param <T>   The class of the value.
+         * @param type  Hibernate's description of the class.
+         * @param value The value, of that class.
+         * @return The column value.
+         */
+        private static <T> ColumnValue<T> of(JavaType<T> type, Object value) {
+            return new ColumnValue<>(type, type.getJavaTypeClass().cast(value));
+        }
+
+        /**
+         * Compares the values.
+         *
+         * @param other The value of another row in the same column.
+         * @return A negative number, zero for the same value, or a positive number. Values without an order, such as
+         * addresses, are compared by the text that Hibernate has for them.
+         */
+        private int compareWith(ColumnValue<?> other) {
+            T otherValue = type.getJavaTypeClass().cast(other.value);
+            Comparator<T> comparator = type.getComparator();
+            return comparator != null
+                ? comparator.compare(value, otherValue)
+                : type.toString(value).compareTo(type.toString(otherValue));
+        }
+    }
+
+    /**
+     * Where a row comes in the order in which rows are locked: by type, then by the columns of the identifier. It is
+     * the same in every transaction, and two rows are never equal.
+     *
+     * @param dependent The managed entity of the row.
+     * @param type      The name of the type at the root of the hierarchy, because all its subclasses share the
+     *                  identifiers.
+     * @param columns   What the row has in the columns of its identifier.
+     */
+    private record RowKey(ISluggable dependent, String type, List<ColumnValue<?>> columns) {
+        /**
+         * Compares the types first, then column by column.
+         *
+         * @param first  A row.
+         * @param second Another row.
+         * @return A negative number, zero for the same row, or a positive number.
+         */
+        static int order(RowKey first, RowKey second) {
+            int result = first.type.compareTo(second.type);
+            for (int i = 0; result == 0 && i < first.columns.size(); i++) {
+                result = first.columns.get(i).compareWith(second.columns.get(i));
+            }
+            return result;
+        }
     }
 
     /**
@@ -322,18 +395,22 @@ public class SlugCascadeListener
             List<ISluggable> candidates = new ArrayList<>();
             findDependents().stream()
                 .filter(it -> !isUpToDate(it))
-                .sorted(lockOrder())
+                .map(this::rowKeyOf)
+                .sorted(RowKey::order)
+                .map(RowKey::dependent)
                 .forEach(it -> (slugOrigins.get(it) == SlugTransaction.SlugOrigin.ASSIGNED ? assigned : candidates)
                     .add(it));
-            List<String> slugsRead = candidates.stream().map(mappings()::slugOf).toList();
-            candidates.forEach(it -> reload(it, LockModeType.PESSIMISTIC_WRITE));
+            List<Observation> observations = candidates.stream()
+                .map(it -> new Observation(it, mappings().slugOf(it), previousSourceOf(it)))
+                .toList();
+            candidates.forEach(this::lock);
 
             List<ISluggable> changed = new ArrayList<>();
             List<ISluggable> manual = new ArrayList<>(assigned);
-            for (int i = 0; i < candidates.size(); i++) {
-                ISluggable dependent = candidates.get(i);
-                if (refreshSlug(dependent)) continue;
-                boolean isSameSlug = Objects.equals(mappings().slugOf(dependent), slugsRead.get(i));
+            for (Observation observation : observations) {
+                if (refreshSlug(observation)) continue;
+                ISluggable dependent = observation.dependent();
+                boolean isSameSlug = Objects.equals(mappings().slugOf(dependent), observation.slug());
                 (isSameSlug ? manual : changed).add(dependent);
             }
             report(changed, it -> logger.warn("Kept slugs that another transaction has changed: " + it));
@@ -418,32 +495,49 @@ public class SlugCascadeListener
          * by the application if the library has generated it in this flush, or generated it from values that this flush
          * has replaced.
          *
-         * @param dependent The entity to check, in the state that is stored.
+         * @param observation What was known about the entity before it was locked. It has been read again since then.
          * @return True if the application chose the slug. A missing slug counts as generated.
          */
-        private boolean isAssigned(ISluggable dependent) {
+        private boolean isAssigned(Observation observation) {
+            ISluggable dependent = observation.dependent();
             String slug = mappings().slugOf(dependent);
             if (slug == null || slug.isBlank()
                 || slugOrigins.get(dependent) == SlugTransaction.SlugOrigin.GENERATED) {
                 return false;
             }
-            return !SlugListener.isGeneratedFromPrevious(slug, previousStates.getOrDefault(dependent, dependent),
+            String source = previousSourceOf(dependent);
+            if (!SlugListener.isGeneratedFrom(slug, source)) return true;
+            // The library replaces a slug only if its source has changed. Otherwise, another transaction assigned it.
+            return observation.slug() != null && !observation.slug().isBlank() && !slug.equals(observation.slug())
+                && observation.source() != null
+                && Objects.equals(SlugUtil.generate(source), SlugUtil.generate(observation.source()));
+        }
+
+        /**
+         * Reads what the slug of a dependent was built from before this flush.
+         *
+         * @param dependent The entity.
+         * @return The source, or null if it is empty or cannot be read.
+         */
+        private String previousSourceOf(ISluggable dependent) {
+            return SlugListener.findPreviousSource(previousStates.getOrDefault(dependent, dependent),
                 value -> previousStates.getOrDefault(Hibernate.unproxy(value), value));
         }
 
         /**
          * Gives a locked dependent a new slug, unless its slug was chosen by the application.
          *
-         * @param dependent The entity, read again after it was locked.
+         * @param observation What was known about the entity before it was locked. It has been read again since then.
          * @return False if the slug was kept, although it does not match the current values.
          */
-        private boolean refreshSlug(ISluggable dependent) {
+        private boolean refreshSlug(Observation observation) {
+            ISluggable dependent = observation.dependent();
             if (isUpToDate(dependent)) return true;
-            if (isAssigned(dependent)) {
+            if (isAssigned(observation)) {
                 // Another transaction can have refreshed the slug after a change that this session has not seen yet.
                 reloadSources(dependent);
                 if (isUpToDate(dependent)) return true;
-                if (isAssigned(dependent)) return false;
+                if (isAssigned(observation)) return false;
             }
             replaceSlug(dependent);
             return true;
@@ -464,21 +558,55 @@ public class SlugCascadeListener
             sources.stream()
                 .filter(it -> !slugOrigins.containsKey(it) && session.getPersistenceContext().isEntryFor(it))
                 .filter(reloaded::add)
-                .forEach(it -> reload(it, LockModeType.NONE));
+                .forEach(this::reload);
+        }
+
+        /**
+         * Locks the row of a dependent until the end of the transaction, and reads the entity again.
+         *
+         * <p>These are two queries, because a refresh with a lock mode is not always possible: Hibernate 7 cannot lock
+         * an entity that has a composite identifier and an eager association.</p>
+         *
+         * @param dependent The managed entity.
+         * @throws OptimisticLockException if the row no longer exists.
+         */
+        private void lock(ISluggable dependent) {
+            lockQuery(dependent.getClass(), session.getPersistenceContext().getEntry(dependent)).getResultList();
+            reload(dependent);
+        }
+
+        /**
+         * Builds the query that locks the row with the slug of one entity. It does not flush.
+         *
+         * @param <T>   The entity type.
+         * @param type  The class of the entity.
+         * @param entry How the entity was read.
+         * @return The query, ready to be executed.
+         */
+        private <T> Query lockQuery(Class<T> type, EntityEntry entry) {
+            SlugMapping mapping = mappings().of(type);
+            CriteriaBuilder builder = entityManager.getCriteriaBuilder();
+            CriteriaQuery<String> query = builder.createQuery(String.class);
+            Root<T> root = query.from(type);
+            query.select(root.get(mapping.property())).where(builder.equal(
+                root.get(mapping.idProperty()),
+                builder.parameter(entry.getPersister().getIdentifierType().getReturnedClass(), "id")));
+            return entityManager.createQuery(query)
+                .setParameter("id", entry.getId())
+                .setFlushMode(FlushModeType.COMMIT)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE);
         }
 
         /**
          * Replaces the state of a managed entity by the stored one. Nothing is lost: the flush has written all changes.
          *
-         * @param entity   The entity to read again.
-         * @param lockMode {@link LockModeType#PESSIMISTIC_WRITE} to lock its row until the end of the transaction as
-         *                 well.
+         * @param entity The entity to read again.
          * @throws OptimisticLockException if the row no longer exists. Spring turns it into an exception that says
          *                                 "try again".
          */
-        private void reload(Object entity, LockModeType lockMode) {
+        private void reload(Object entity) {
             try {
-                entityManager.refresh(entity, lockMode);
+                entityManager.refresh(entity, LockModeType.NONE);
             } catch (RuntimeException e) {
                 // Hibernate 6 throws its own exception here, Hibernate 7 the one of JPA
                 if (!(e instanceof UnresolvableObjectException) && !(e instanceof EntityNotFoundException)) throw e;
@@ -512,7 +640,7 @@ public class SlugCascadeListener
             }
 
             // The dependent is managed. Without this, a later update of it would write the old slug back.
-            reload(dependent, LockModeType.NONE);
+            reload(dependent);
         }
 
         /**
@@ -581,31 +709,19 @@ public class SlugCascadeListener
         }
 
         /**
-         * Builds the order in which rows are locked: by type, then by identifier. It must not depend on the
-         * transaction.
+         * Reads where the row of a dependent comes in the order of the locks.
          *
-         * @return The order.
+         * @param dependent The managed entity.
+         * @return The key of the row.
          */
-        private Comparator<ISluggable> lockOrder() {
-            Comparator<ISluggable> byType = Comparator.comparing(
-                it -> session.getPersistenceContext().getEntry(it).getPersister().getRootEntityName());
-            return byType.thenComparing((a, b) -> compareIds(mappings().idOf(a), mappings().idOf(b)));
-        }
-
-        /**
-         * Compares two identifiers of the same type.
-         *
-         * @param a The first identifier.
-         * @param b The second identifier.
-         * @return A negative number, zero or a positive number. Composite identifiers are not comparable; their text is
-         * the next best order, provided that it shows their values.
-         */
-        private static int compareIds(Object a, Object b) {
-            if (a instanceof Comparable<?> && b instanceof Comparable<?>) {
-                // The natural order of two objects whose type is only known at run time, without an unchecked cast
-                return Collections.reverseOrder().reversed().compare(a, b);
-            }
-            return String.valueOf(a).compareTo(String.valueOf(b));
+        private RowKey rowKeyOf(ISluggable dependent) {
+            EntityEntry entry = session.getPersistenceContext().getEntry(dependent);
+            List<ColumnValue<?>> columns = new ArrayList<>();
+            entry.getPersister().getIdentifierMapping().forEachJdbcValue(
+                entry.getId(),
+                (index, value, mapping) -> columns.add(ColumnValue.of(mapping.getJdbcJavaType(), value)),
+                session);
+            return new RowKey(dependent, entry.getPersister().getRootEntityName(), columns);
         }
     }
 }

@@ -15,7 +15,9 @@ import jakarta.persistence.Inheritance;
 import jakarta.persistence.InheritanceType;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.MappedSuperclass;
+import jakarta.persistence.PrePersist;
 import jakarta.persistence.Table;
+import jakarta.persistence.Transient;
 import jakarta.persistence.UniqueConstraint;
 import jakarta.persistence.Version;
 import org.hibernate.annotations.Generated;
@@ -35,6 +37,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import javax.sql.DataSource;
+import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.sql.DriverManager;
 import java.sql.SQLException;
@@ -517,6 +520,93 @@ public final class IntegrationTestSupport {
          */
         public void setTitle(String title) {
             this.title = title;
+        }
+
+        /**
+         * Reads the slug.
+         *
+         * @return The slug.
+         */
+        @Override
+        public String getSlug() {
+            return slug;
+        }
+
+        /**
+         * Changes the slug.
+         *
+         * @param slug The new value.
+         */
+        @Override
+        public void setSlug(String slug) {
+            this.slug = slug;
+        }
+    }
+
+    /**
+     * Like {@link AssignedPost}, but it does something else when it is saved, such as writing a protocol.
+     */
+    @Entity(name = "NotifyingPost")
+    @Table(name = "notifying_posts")
+    @EntityListeners(SlugListener.class)
+    public static class NotifyingPost implements Slugged {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * The source of the slug.
+         */
+        @SlugSource
+        private String title;
+
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(unique = true, nullable = false)
+        private String slug;
+
+        /**
+         * What to do when the slug has been generated, but Hibernate has not accepted the entity yet.
+         */
+        @Transient
+        private Runnable beforeInsert = () -> { };
+
+        /**
+         * For Hibernate.
+         */
+        protected NotifyingPost() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param id    Assigned by the application.
+         * @param title The source of the slug.
+         */
+        public NotifyingPost(String id, String title) {
+            this.id = id;
+            this.title = title;
+        }
+
+        /**
+         * Sets what to do before the insert.
+         *
+         * @param beforeInsert The code.
+         */
+        public void setBeforeInsert(Runnable beforeInsert) {
+            this.beforeInsert = beforeInsert;
+        }
+
+        /**
+         * Runs the code that has been set.
+         */
+        @PrePersist
+        void notifyOthers() {
+            beforeInsert.run();
         }
 
         /**
@@ -3179,6 +3269,165 @@ public final class IntegrationTestSupport {
          */
         public void setPermalink(String permalink) {
             this.permalink = permalink;
+        }
+    }
+
+    /**
+     * Table per class, and the parent can be saved as well.
+     */
+    @Entity(name = "Contract")
+    @Table(name = "contracts")
+    @Inheritance(strategy = InheritanceType.TABLE_PER_CLASS)
+    @EntityListeners(SlugListener.class)
+    public static class Contract implements Slugged {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * The source of the slug.
+         */
+        @SlugSource
+        private String title;
+
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(unique = true, nullable = false)
+        private String slug;
+
+        /**
+         * For Hibernate.
+         */
+        protected Contract() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param id    Assigned by the application.
+         * @param title The source of the slug.
+         */
+        public Contract(String id, String title) {
+            this.id = id;
+            this.title = title;
+        }
+
+        /**
+         * Reads the slug.
+         *
+         * @return The slug.
+         */
+        @Override
+        public String getSlug() {
+            return slug;
+        }
+
+        /**
+         * Changes the slug.
+         *
+         * @param slug The new value.
+         */
+        @Override
+        public void setSlug(String slug) {
+            this.slug = slug;
+        }
+    }
+
+    /**
+     * A {@link Contract} with a table and a constraint of its own.
+     */
+    @Entity(name = "Lease")
+    @Table(name = "leases")
+    public static class Lease extends Contract {
+        /**
+         * For Hibernate.
+         */
+        protected Lease() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param id    Assigned by the application.
+         * @param title The source of the slug.
+         */
+        public Lease(String id, String title) {
+            super(id, title);
+        }
+    }
+
+    /**
+     * The slug is unique per amount only.
+     */
+    @Entity(name = "Tariff")
+    @Table(name = "tariffs", uniqueConstraints = @UniqueConstraint(columnNames = {"amount", "slug"}))
+    @EntityListeners(SlugListener.class)
+    public static class Tariff implements Slugged {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * Part of the unique constraint. The database does not care how many zeros are at its end.
+         */
+        private BigDecimal amount;
+
+        /**
+         * The source of the slug.
+         */
+        @SlugSource
+        private String title;
+
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(nullable = false)
+        private String slug;
+
+        /**
+         * For Hibernate.
+         */
+        protected Tariff() {
+        }
+
+        /**
+         * Creates a new entity.
+         *
+         * @param id     Assigned by the application.
+         * @param amount Part of the unique constraint.
+         * @param title  The source of the slug.
+         */
+        public Tariff(String id, BigDecimal amount, String title) {
+            this.id = id;
+            this.amount = amount;
+            this.title = title;
+        }
+
+        /**
+         * Reads the slug.
+         *
+         * @return The slug.
+         */
+        @Override
+        public String getSlug() {
+            return slug;
+        }
+
+        /**
+         * Changes the slug.
+         *
+         * @param slug The new value.
+         */
+        @Override
+        public void setSlug(String slug) {
+            this.slug = slug;
         }
     }
 

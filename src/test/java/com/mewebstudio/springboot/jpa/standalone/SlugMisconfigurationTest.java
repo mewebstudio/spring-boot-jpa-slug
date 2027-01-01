@@ -4,6 +4,7 @@ import com.mewebstudio.springboot.jpa.slug.ISluggable;
 import com.mewebstudio.springboot.jpa.slug.Slug;
 import com.mewebstudio.springboot.jpa.slug.SlugListener;
 import com.mewebstudio.springboot.jpa.slug.SlugSource;
+import jakarta.persistence.Column;
 import jakarta.persistence.Embeddable;
 import jakarta.persistence.Embedded;
 import jakarta.persistence.Entity;
@@ -18,6 +19,7 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Transient;
 import jakarta.persistence.metamodel.EntityType;
 import org.hibernate.SessionFactory;
+import org.hibernate.annotations.Formula;
 import org.hibernate.engine.spi.SessionFactoryImplementor;
 import org.hibernate.jpa.event.spi.CallbackRegistry;
 import org.hibernate.jpa.event.spi.CallbackType;
@@ -64,6 +66,19 @@ public class SlugMisconfigurationTest {
     @DisplayName("fails at start-up")
     void failsAtStartUp(Class<?> entity, String message) {
         assertStartFails(message, Map.of(), entity);
+    }
+
+    @Test
+    @DisplayName("accepts computed properties next to the slug and elsewhere")
+    void acceptsComputedProperties() {
+        assertThat(entitiesOf(null, WithFormula.class, UnrelatedWithFormula.class))
+            .containsExactlyInAnyOrder(WithFormula.class, UnrelatedWithFormula.class);
+    }
+
+    @Test
+    @DisplayName("accepts a slug that is only written on insert")
+    void acceptsASlugThatIsOnlyWrittenOnInsert() {
+        assertThat(entitiesOf(null, PermanentSlug.class)).containsExactly(PermanentSlug.class);
     }
 
     @Test
@@ -193,6 +208,9 @@ public class SlugMisconfigurationTest {
             arguments(NumericSlug.class,
                 "@Slug on 'number' of {} is not possible: it has to be a String, but is a java.lang.Long"),
             arguments(TransientSlug.class, "@Slug on 'permalink'" + noColumn),
+            arguments(SlugAsFormula.class, "@Slug on 'permalink'" + noColumn),
+            arguments(ReadOnlySlug.class, "The slug of {} would never be stored: its property 'permalink' is mapped "
+                + "with insertable = false and updatable = false. Remove one of the two"),
             arguments(SlugAsIdentifier.class, "@Slug on 'code'" + noColumn),
             arguments(SlugInEmbeddedObject.class, "@Slug on [permalink] of " + Address.class.getName()
                 + " is not possible: {} has to declare its slug itself, not in an embedded object"),
@@ -842,5 +860,80 @@ public class SlugMisconfigurationTest {
         public void setTitle(String title) {
             this.title = title;
         }
+    }
+
+    /**
+     * Computes a value in the database, next to a slug.
+     */
+    @Entity
+    public static class WithFormula extends WithPermalink {
+        /**
+         * The source of the slug.
+         */
+        @SlugSource
+        private String title;
+
+        /**
+         * Computed in every query. There is no column for it.
+         */
+        @Formula("upper(title)")
+        private String heading;
+    }
+
+    /**
+     * Computes a value in the database, and has nothing to do with slugs.
+     */
+    @Entity
+    public static class UnrelatedWithFormula {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * Computed in every query. It has the name that the property for the slug used to have.
+         */
+        @Formula("upper(id)")
+        private String slug;
+    }
+
+    /**
+     * Marks a value that is computed in the database.
+     */
+    @Entity
+    public static class SlugAsFormula extends Identified {
+        /**
+         * There is no column for it.
+         */
+        @Slug
+        @Formula("lower(id)")
+        private String permalink;
+    }
+
+    /**
+     * Marks a property that Hibernate reads, but never writes.
+     */
+    @Entity
+    public static class ReadOnlySlug extends Identified {
+        /**
+         * The slug would be lost.
+         */
+        @Slug
+        @Column(insertable = false, updatable = false)
+        private String permalink;
+    }
+
+    /**
+     * Has a slug that is stored on insert, and stays as it is.
+     */
+    @Entity
+    public static class PermanentSlug extends Identified {
+        /**
+         * The slug.
+         */
+        @Slug
+        @Column(updatable = false)
+        private String permalink;
     }
 }

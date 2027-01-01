@@ -3,6 +3,7 @@ package com.mewebstudio.springboot.jpa.slug;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.CascadeTestApplication;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Memo;
 import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.SlugIntegrationTest;
+import com.mewebstudio.springboot.jpa.slug.IntegrationTestSupport.Tariff;
 import com.mewebstudio.springboot.jpa.slug.SlugAnnotationIT.Bulletin;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -23,9 +24,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -50,12 +55,14 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     /**
      * Runs code while a provider of the former form is set.
      *
-     * @param block The code.
-     * @return The provider, which has recorded what it received.
+     * @param <P>    The type of the provider.
+     * @param create Creates the provider. Receives the current one.
+     * @param block  The code.
+     * @return The provider.
      */
-    private PrefixProvider withFormerProvider(Runnable block) {
+    private <P extends ISlugProvider> P withFormerProvider(Function<ISlugProvider, P> create, Runnable block) {
         ISlugProvider previous = SlugRegistry.getSlugProvider();
-        PrefixProvider provider = new PrefixProvider(previous);
+        P provider = create.apply(previous);
         SlugRegistry.setSlugProvider(provider);
         try {
             block.run();
@@ -101,6 +108,73 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
             .containsExactly("goodbye-world", "goodbye-world", "goodbye-world-2", "my-slug");
     }
 
+    /**
+     * Saves journals with the same title while a {@link ScopeProvider} is in place.
+     *
+     * @param oneTransaction Whether all of them are saved in the same transaction, or each in its own.
+     * @param fields         What the provider passes on.
+     * @param locales        The locale of each journal.
+     * @return The stored slugs in the same order.
+     */
+    private List<String> slugsWithin(boolean oneTransaction, Map<String, Object> fields, String... locales) {
+        List<LegacyJournal> journals = IntStream.range(0, locales.length)
+            .mapToObj(index -> new LegacyJournal("j-" + index, locales[index], "Hello World"))
+            .toList();
+        withFormerProvider(next -> new ScopeProvider(next, fields), () -> {
+            if (oneTransaction) {
+                inTransaction(() -> journals.forEach(entityManager::persist));
+            } else {
+                journals.forEach(this::persist);
+            }
+        });
+        return journals.stream().map(it -> slugOfJournal(it.getId())).toList();
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("a former provider can ask for slugs that are unique everywhere")
+    void aFormerProviderCanAskForSlugsThatAreUniqueEverywhere(boolean oneTransaction) {
+        assertThat(slugsWithin(oneTransaction, Map.of(), "en", "tr"))
+            .containsExactly("hello-world", "hello-world-2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("a former provider can ask for slugs that are unique among other rows")
+    void aFormerProviderCanAskForSlugsThatAreUniqueAmongOtherRows(boolean oneTransaction) {
+        assertThat(slugsWithin(oneTransaction, Map.of("locale", "en", "unknown", 1), "tr", "en", "de"))
+            .containsExactly("hello-world", "hello-world", "hello-world-2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("a field without a value from a former provider does not count")
+    void aFieldWithoutAValueFromAFormerProviderDoesNotCount(boolean oneTransaction) {
+        assertThat(slugsWithin(oneTransaction, Collections.singletonMap("locale", null), "en", "tr"))
+            .containsExactly("hello-world", "hello-world-2");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    @DisplayName("a former provider cannot ask for slugs that a constraint forbids")
+    void aFormerProviderCannotAskForSlugsThatAConstraintForbids(boolean oneTransaction) {
+        assertThat(slugsWithin(oneTransaction, Map.of("locale", "en"), "tr", "tr"))
+            .containsExactly("hello-world", "hello-world-2");
+    }
+
+    @Test
+    @DisplayName("a former provider can pass on a value of another numeric type")
+    void aFormerProviderCanPassOnAValueOfAnotherNumericType() {
+        List<Tariff> tariffs = List.of(
+            new Tariff("t-0", new BigDecimal("1.0"), "Hello World"),
+            new Tariff("t-1", new BigDecimal("2.0"), "Hello World"));
+
+        withFormerProvider(next -> new ScopeProvider(next, Map.of("amount", 1)),
+            () -> inTransaction(() -> tariffs.forEach(entityManager::persist)));
+
+        assertThat(tariffs.stream().map(this::storedSlug)).containsExactly("hello-world", "hello-world");
+    }
+
     @Test
     @DisplayName("cascades to dependents")
     void cascadesToDependents() {
@@ -133,7 +207,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     void aFormerProviderReceivesAFormerEntityItself() {
         LegacyJournal journal = new LegacyJournal("j-1", "en", "Hello World");
 
-        PrefixProvider provider = withFormerProvider(() -> persist(journal));
+        PrefixProvider provider = withFormerProvider(PrefixProvider::new, () -> persist(journal));
 
         assertThat(provider.entities).containsExactly(journal);
         assertThat(slugOfJournal("j-1")).isEqualTo("custom-hello-world");
@@ -144,7 +218,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     void aFormerProviderReceivesAViewOfOtherEntities() {
         Bulletin bulletin = new Bulletin("b-1", "en", "Hello World");
 
-        PrefixProvider provider = withFormerProvider(() -> persist(bulletin));
+        PrefixProvider provider = withFormerProvider(PrefixProvider::new, () -> persist(bulletin));
 
         assertThat(provider.entities).hasSize(1);
         SlugEntityView view = (SlugEntityView) provider.entities.get(0);
@@ -157,7 +231,7 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
     @Test
     @DisplayName("the view has no identifier as long as a primitive one is still zero")
     void theViewHasNoIdentifierWhileAPrimitiveOneIsZero() {
-        PrefixProvider provider = withFormerProvider(() -> persist(new Memo("Hello World")));
+        PrefixProvider provider = withFormerProvider(PrefixProvider::new, () -> persist(new Memo("Hello World")));
 
         assertThat(provider.ids).containsExactly((Object) null);
     }
@@ -173,13 +247,34 @@ class LegacySlugSupportIT extends SlugIntegrationTest {
             return previous.generateSlug(entity, slug, compositeConstraintFields);
         });
         try {
-            withFormerProvider(() -> persist(bulletin));
+            withFormerProvider(PrefixProvider::new, () -> persist(bulletin));
         } finally {
             SlugRegistry.setSluggableProvider(previous);
         }
 
         assertThat(seen).containsExactly(bulletin);
         assertThat(stored(Bulletin.class, "b-1").getPermalink()).isEqualTo("custom-hello-world");
+    }
+
+    /**
+     * Decides itself within which rows a slug has to be unique.
+     *
+     * @param next   The provider that it replaces.
+     * @param fields The values by column name that it passes on instead of the ones it receives.
+     */
+    private record ScopeProvider(ISlugProvider next, Map<String, Object> fields) implements ISlugProvider {
+        /**
+         * Generates a slug.
+         *
+         * @param entity                    The entity.
+         * @param slug                      The base slug.
+         * @param compositeConstraintFields Not used.
+         * @return The slug of the replaced provider.
+         */
+        @Override
+        public String generateSlug(Object entity, String slug, Map<String, Object> compositeConstraintFields) {
+            return next.generateSlug(entity, slug, fields);
+        }
     }
 
     /**

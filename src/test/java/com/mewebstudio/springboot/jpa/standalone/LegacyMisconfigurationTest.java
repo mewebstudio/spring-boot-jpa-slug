@@ -4,11 +4,13 @@ import com.mewebstudio.springboot.jpa.slug.ISluggable;
 import com.mewebstudio.springboot.jpa.slug.Slug;
 import com.mewebstudio.springboot.jpa.slug.SlugListener;
 import com.mewebstudio.springboot.jpa.slug.SlugSource;
+import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
 import jakarta.persistence.EntityListeners;
 import jakarta.persistence.Id;
 import jakarta.persistence.MappedSuperclass;
 import jakarta.persistence.Transient;
+import org.hibernate.annotations.Formula;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -91,6 +93,25 @@ class LegacyMisconfigurationTest {
                 + "slug is generated for it, and a slug that the application sets is kept. 1.0.0 will reject it: add "
                 + "@EntityListeners(SlugListener.class) to the class, or remove the interface if the application "
                 + "sets all slugs");
+    }
+
+    @Test
+    @DisplayName("starts with a former entity that has a computed property")
+    void startsWithAFormerEntityThatHasAComputedProperty(CapturedOutput output) {
+        withSessionFactory(LegacyWithFormula.class, factory -> null);
+
+        assertThat(setupWarningsFor(output, LegacyWithFormula.class)).isEmpty();
+    }
+
+    @Test
+    @DisplayName("starts with a former entity whose slug is never written")
+    void startsWithAFormerEntityWhoseSlugIsNeverWritten(CapturedOutput output) {
+        withSessionFactory(LegacyWithReadOnlySlug.class, factory -> null);
+
+        assertThat(setupWarningsFor(output, LegacyWithReadOnlySlug.class)).containsExactly(
+            "The slug of {} would never be stored: its property 'slug' is mapped with insertable = false and "
+                + "updatable = false. As in 0.1.8, slugs are generated for it, but exist only in memory. 1.0.0 will "
+                + "reject it: remove one of the two");
     }
 
     @Test
@@ -351,5 +372,79 @@ class LegacyMisconfigurationTest {
          */
         @com.mewebstudio.springboot.jpa.slug.SlugField
         private String title;
+    }
+
+    /**
+     * Implements the former interface, and computes a value in the database.
+     */
+    @Entity
+    @EntityListeners(SlugListener.class)
+    public static class LegacyWithFormula extends LegacyBase {
+        /**
+         * The source of the slug.
+         */
+        @com.mewebstudio.springboot.jpa.slug.SlugField
+        private String title;
+
+        /**
+         * Computed in every query. There is no column for it.
+         */
+        @Formula("upper(title)")
+        private String heading;
+    }
+
+    /**
+     * Implements the former interface with a slug that Hibernate reads, but never writes.
+     */
+    @Entity
+    @EntityListeners(SlugListener.class)
+    public static class LegacyWithReadOnlySlug implements com.mewebstudio.springboot.jpa.slug.ISlugSupport<String> {
+        /**
+         * Assigned by the application.
+         */
+        @Id
+        private String id;
+
+        /**
+         * The source of the slug.
+         */
+        @com.mewebstudio.springboot.jpa.slug.SlugField
+        private String title;
+
+        /**
+         * The slug.
+         */
+        @Column(insertable = false, updatable = false)
+        private String slug;
+
+        /**
+         * Reads the identifier.
+         *
+         * @return The identifier.
+         */
+        @Override
+        public String getId() {
+            return id;
+        }
+
+        /**
+         * Reads the slug.
+         *
+         * @return The slug.
+         */
+        @Override
+        public String getSlug() {
+            return slug;
+        }
+
+        /**
+         * Changes the slug.
+         *
+         * @param slug The new value.
+         */
+        @Override
+        public void setSlug(String slug) {
+            this.slug = slug;
+        }
     }
 }

@@ -107,9 +107,11 @@ public final class SlugListener {
             // Hibernate also calls this method for flushes that it does not carry out in the end.
             boolean isUnwritten = column != null && transaction != null
                 && transaction.isGenerated(sluggable, column, slug);
+            // The application can discard an insert, and save the entity again later.
+            boolean isMissing = slug == null || slug.isBlank()
+                || column != null && transaction != null && transaction.isDiscarded(sluggable, column, slug);
             boolean isGenerated = sourceValue != null && !sourceValue.isBlank()
-                && (slug == null || slug.isBlank()
-                || isSlugOutdated(sluggable, slug, sourceValue, isUnwritten, mappings));
+                && (isMissing || isSlugOutdated(sluggable, slug, sourceValue, isUnwritten, mappings));
             if (isGenerated) {
                 mappings.setSlug(sluggable, generateSlug(sluggable, sourceValue, mappings));
             }
@@ -301,12 +303,24 @@ public final class SlugListener {
      * @return True if it is. False if the previous source cannot be read: a slug of unknown origin is kept.
      */
     static boolean isGeneratedFromPrevious(String slug, Object stored, UnaryOperator<Object> view) {
+        return isGeneratedFrom(slug, findPreviousSource(stored, view));
+    }
+
+    /**
+     * Reads the slug source of the previous state of an entity.
+     *
+     * @param stored The previous state of the entity.
+     * @param view   Returns the previous state of related entities, see {@link #findSlugFieldValue(Object,
+     *               UnaryOperator)}.
+     * @return The source, or null if it is empty or cannot be read. The latter is logged.
+     */
+    static String findPreviousSource(Object stored, UnaryOperator<Object> view) {
         try {
-            return isGeneratedFrom(slug, findSlugFieldValue(stored, view));
+            return findSlugFieldValue(stored, view);
         } catch (SlugOperationException e) {
-            logger.warn("Keeping the slug '" + slug + "' of " + stored.getClass().getName()
-                + ": its previous source is unknown", e);
-            return false;
+            logger.warn("The slug of a " + stored.getClass().getName()
+                + " is kept, because its previous source is unknown", e);
+            return null;
         }
     }
 

@@ -36,6 +36,23 @@ final class LegacySlugSupport {
     }
 
     /**
+     * A provider that a former one can tell among which rows a slug has to be unique. In version 0.1.8 the default
+     * provider learned that from the constraint fields. A provider that replaced it could therefore pass on others than
+     * it had received, for example none at all for slugs that are unique everywhere.
+     */
+    interface FormerDefaultProvider extends ISluggableProvider {
+        /**
+         * Generates a slug that is unique among certain rows, and within every unique constraint in any case.
+         *
+         * @param entity The entity.
+         * @param slug   The base slug.
+         * @param fields The values that these rows have, by column name. Null values and unknown names do not count.
+         * @return The slug.
+         */
+        String generateSlugWithin(ISluggable entity, String slug, Map<String, Object> fields);
+    }
+
+    /**
      * A provider that can also serve an object that is not {@link ISluggable}, as the one of 0.1.8 could.
      */
     interface UnmanagedSlugs {
@@ -97,7 +114,7 @@ final class LegacySlugSupport {
      */
     static Property findUnmanagedSlugProperty(PersistentClass entity) {
         return entity.getPropertyClosure().stream()
-            .filter(it -> it.getName().equals(SLUG_PROPERTY) && it.getColumns().size() == 1
+            .filter(it -> it.getName().equals(SLUG_PROPERTY) && SlugProperties.singleColumn(it) != null
                 && it.getType().getReturnedClass() == String.class)
             .findFirst()
             .orElse(null);
@@ -171,7 +188,8 @@ final class LegacySlugSupport {
          *
          * @param entity                    The entity, the {@link SlugEntityView} of one, or an object that the application passes in.
          * @param slug                      The base slug.
-         * @param compositeConstraintFields The values of the constraint columns.
+         * @param compositeConstraintFields The values of the constraint columns, or the ones that the former provider
+         *                                  wants to have considered instead.
          * @return The slug of the provider.
          * @throws SlugOperationException if the object is not {@link ISluggable} and the provider needs that.
          */
@@ -179,7 +197,9 @@ final class LegacySlugSupport {
         public String generateSlug(Object entity, String slug, Map<String, Object> compositeConstraintFields) {
             Object target = entity instanceof SlugEntityView view ? view.sluggable() : entity;
             if (target instanceof ISluggable sluggable) {
-                return provider.generateSlug(sluggable, slug, compositeConstraintFields);
+                return provider instanceof FormerDefaultProvider former
+                    ? former.generateSlugWithin(sluggable, slug, compositeConstraintFields)
+                    : provider.generateSlug(sluggable, slug, compositeConstraintFields);
             }
             if (provider instanceof UnmanagedSlugs unmanaged) {
                 return unmanaged.generateUnmanaged(target, slug, compositeConstraintFields);
